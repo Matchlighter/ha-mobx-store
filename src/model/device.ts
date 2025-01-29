@@ -1,0 +1,49 @@
+import type { HAMobXStore } from "../";
+import { UpdateFromHAState } from ".";
+import { computed, observable } from "mobx";
+
+export class HADevice {
+    constructor(private store: HAMobXStore) { }
+
+    id: string;
+
+    // Area
+    @observable accessor area_id: string;
+    @computed get area() { return this.store.get("area", this.area_id); }
+
+    // Labels
+    @observable accessor label_ids: string[];
+    @computed.struct get labels() {
+        return (this.label_ids || []).map((label_id) => this.store.get("label", label_id));
+    }
+
+    @observable accessor configuration_url: string;
+    @observable accessor config_entries: any;
+    @observable accessor connections: any;
+    @observable accessor created_at: string;
+    @observable accessor disabled_by: string;
+    @observable accessor entry_type: string;
+    @observable accessor hw_version: string;
+    @observable accessor identifiers: string[];
+    @observable accessor manufacturer: string;
+    @observable accessor model: string;
+    @observable accessor model_id: string;
+    @observable accessor modified_at: string;
+    @observable accessor name_by_user: string;
+    @observable accessor name: string;
+    @observable.struct accessor primary_config_entry: any;
+    @observable accessor serial_number: string;
+    @observable accessor sw_version: string;
+    @observable accessor via_device_id: string;
+
+    @computed get via_device() {
+        return this.store.get("device", this.via_device_id);
+    }
+
+    [UpdateFromHAState](new_state: any) {
+        const { labels, ...rest } = new_state;
+
+        this.label_ids = labels;
+        Object.assign(this, rest);
+    }
+}

@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "declaration": true,
+    // "emitDecoratorMetadata": true,
+    // "experimentalDecorators": true,
+    "allowSyntheticDefaultImports": true,
+    "stripInternal": true,
+    // "isolatedModules": true,
+    "lib": ["es6", "dom", "es2017", "esnext"],
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "sourceMap": true,
+    "target": "es2019", // es5
+    "jsx": "react", // react
+
+    "resolveJsonModule": true,
+
+    "baseUrl": ".",
+    "outDir": "./dist"
+  },
+  "exclude": [
+    // "**/*.spec.ts",
+    "node_modules",
+  ],
+  "compileOnSave": false,
+  "include": [
+    "./src"
+  ]
+}

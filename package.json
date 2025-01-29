@@ -1,0 +1,64 @@
+{
+  "name": "@matchlighter/ha-mobx-store",
+  "version": "0.2.9",
+  "description": "Shared Functions, Helpers, Patterns & Utilities for Apps and Libraries",
+  "author": "Matchlighter",
+  "homepage": "",
+  "license": "MIT",
+  "main": "lib/ha_mobx_store.js",
+  "directories": {
+    "lib": "lib",
+    "test": "__tests__"
+  },
+  "exports": {
+    "./*": {
+      "types": "./lib/*.d.ts",
+      "node": "./cjs/*.js",
+      "default": "./lib/*.js"
+    },
+    ".": {
+      "types": "./lib/index.d.ts",
+      "node": "./cjs/index.js",
+      "default": "./lib/index.js"
+    }
+  },
+  "files": [
+    "lib",
+    "dist",
+    "cjs",
+    "src"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git@git.matchlighter.net:matchlighter/ha-mobbx-store.git"
+  },
+  "scripts": {
+    "test": "jest",
+    "build": "ts-node -O '{\"module\": \"CommonJS\"}' ./scripts/build.ts",
+    "prepublishOnly": "npm run-script build"
+  },
+  "peerDependencies": {
+    "home-assistant-js-websocket": ">5.0.0",
+    "mobx": ">=6.11"
+  },
+  "dependencies": {
+    "@matchlighter/common_library": "^1.6.14"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.24.7",
+    "@babel/preset-env": "^7.24.7",
+    "@types/jest": "^24.0.18",
+    "@types/node": "^13.7.4",
+    "fs-extra": "^11.2.0",
+    "home-assistant-js-websocket": "9.4.0",
+    "jest": "^29.7.0",
+    "mobx": "^6.13.0",
+    "ts-jest": "^29.1.1",
+    "ts-node": "^8.5.4",
+    "type-fest": "^4.26.1",
+    "typescript": "^5.4.3"
+  }
+}
