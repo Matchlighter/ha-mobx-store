@@ -17,6 +17,11 @@ export class HADevice {
         return (this.label_ids || []).map((label_id) => this.store.get("label", label_id));
     }
 
+    @computed get entities() {
+        const index = this.store.entityIndex;
+        return index?.getItems("device", this.id) ?? Object.values(this.store.get("entity")).filter(e => e.device_id === this.id);
+    }
+
     @observable accessor configuration_url: string;
     @observable accessor config_entries: any;
     @observable accessor connections: any;

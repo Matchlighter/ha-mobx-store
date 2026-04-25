@@ -22,6 +22,10 @@ export class HAEntity implements HassEntity {
 
     context: Context;
 
+    get domain() {
+        return this.entity_id.split(".")[0];
+    }
+
     @computed get config() {
         return this.store.get("entity", this.entity_id);
     }
@@ -52,6 +56,10 @@ export class HAEntityConfig {
     @observable accessor area_id: string;
     @observable accessor label_ids: string[];
 
+    get domain() {
+        return this.entity_id.split(".")[0];
+    }
+
     @computed get state() {
         return this.store.get("state", this.entity_id);
     }
@@ -61,7 +69,7 @@ export class HAEntityConfig {
     }
 
     @computed get area() {
-        return this.store.get("area", this.area_id);
+        return this.store.get("area", this.area_id) ?? this.device?.area;
     }
 
     @computed.struct get labels() {

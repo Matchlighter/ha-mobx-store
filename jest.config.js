@@ -4,7 +4,7 @@ module.exports = {
     ],
     "transform": {
         "^.+\\.jsx?$": "babel-jest",
-        "^.+\\.tsx?$": "ts-jest"
+        "^.+\.tsx?$": ["ts-jest", { tsconfig: "tsconfig.spec.json" }]
     },
     "transformIgnorePatterns": [
         "node_modules/(?!(@matchlighter)/)"

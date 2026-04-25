@@ -1,5 +1,3 @@
-import { sync_to_observable } from "@matchlighter/common_library/sync_observable";
-import { UpdateFromHAState } from "./model";
 
 export type DeepReadonly<T> =
     T extends (infer R)[] ? DeepReadonlyArray<R> :

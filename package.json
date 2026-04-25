@@ -1,6 +1,6 @@
 {
   "name": "@matchlighter/ha-mobx-store",
-  "version": "0.2.9",
+  "version": "0.4.0",
   "description": "Shared Functions, Helpers, Patterns & Utilities for Apps and Libraries",
   "author": "Matchlighter",
   "homepage": "",
@@ -33,7 +33,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git@git.matchlighter.net:matchlighter/ha-mobbx-store.git"
+    "url": "git@git.matchlighter.net:matchlighter/ha-mobx-store.git"
   },
   "scripts": {
     "test": "jest",

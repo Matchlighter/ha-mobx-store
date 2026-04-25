@@ -12,6 +12,7 @@
     "sourceMap": true,
     "target": "es2019", // es5
     "jsx": "react", // react
+    "strict": false,
 
     "resolveJsonModule": true,
 
@@ -19,7 +20,7 @@
     "outDir": "./dist"
   },
   "exclude": [
-    // "**/*.spec.ts",
+    "**/*.spec.ts",
     "node_modules",
   ],
   "compileOnSave": false,

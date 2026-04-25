@@ -1,5 +1,5 @@
 import { sync_to_observable } from "@matchlighter/common_library/sync_observable";
-import { Connection, getConfig, HassConfig } from "home-assistant-js-websocket";
+import { Connection, getConfig, HassConfig, HassEntity } from "home-assistant-js-websocket";
 import { action, observable, runInAction } from "mobx";
 import { Replace } from "type-fest";
 
@@ -9,20 +9,19 @@ import { HAEntity, HAEntityConfig } from "./model/entity";
 import { HAFloor } from "./model/floor";
 import { HALabel } from "./model/label";
 
+import { ObservingIndexer, IndexSpec } from "./indexer";
 import { Registry } from "./registry";
 import { DeepReadonly } from "./util";
-
-type HAPrimitive = number | string | boolean;
-type SearchValue<T = string> = T | T[] | RegExp | ((value: any) => boolean);
-type SearchParameter = string | ((entity: HAEntity) => boolean) | {
-    domain: SearchValue,
-    name: SearchValue,
-    label: SearchValue,
-    attributes: { [key: string]: SearchValue<HAPrimitive> },
-    state: SearchValue<HAPrimitive>,
-};
+import { EntityPattern, SearchParameter } from "./search";
 
 type InferRegistryType<T> = T extends Registry<infer R> ? R : never;
+
+const INDICES: IndexSpec<HAEntityConfig> = {
+    domain: (e) => e.domain,
+    area: (e) => e.area?.area_id,
+    label: (e) => e.labels.map(l => l.label_id),
+    device: (e) => e.device_id,
+}
 
 export class HAMobXStore {
     constructor(connection: Connection) {
@@ -60,25 +59,30 @@ export class HAMobXStore {
 
     private _ha_api: Connection;
 
+    entityIndex?: ObservingIndexer<HAEntityConfig>;
+
+    enableEntityIndex() {
+        if (!this.entityIndex) {
+            this.entityIndex = new ObservingIndexer(INDICES, this.get("entity"));
+        }
+        return this.entityIndex;
+    }
+
+    searchEntities(criteria: SearchParameter) {
+        const s = new EntityPattern(criteria);
+        return s.entitities(this);
+    }
+
     get<T extends Replace<keyof typeof this.registries, "Registry", "">>(type: T): Record<string, InferRegistryType<typeof this.registries[`${T}Registry`]>>
     get<T extends Replace<keyof typeof this.registries, "Registry", "">>(type: T, id: string): InferRegistryType<typeof this.registries[`${T}Registry`]>
     get(type: string, id?: string) {
         if (id === undefined) {
+            // @ts-ignore
             return this.registries[type + "Registry"].entries;
         } else {
+            // @ts-ignore
             return this.registries[type + "Registry"].get(id);
         }
-    }
-
-    // "domain.name[label|other_label][attr=value][state=value]"
-    //   name component supports spaces and will also search friendly_name
-    // { domain: , name: , label: , attributes: { attr: }, state: }
-    //   Each component may be a value, an array, a regex, or a function
-    // (entity) => boolean
-    searchEntities(search: SearchParameter): HAEntity[] {
-        // TODO Implement
-        // return Object.values(this.entityStore).filter((ent) => ent.entity_id.includes(search));
-        return []
     }
 
     private connect() {
