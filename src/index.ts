@@ -50,8 +50,12 @@ export class HAMobXStore {
         deviceRegistry: new Registry<HADevice>('device', {
             factory: () => new HADevice(this),
         }),
-        labelRegistry: new Registry<HALabel>('label', {}),
-        floorRegistry: new Registry<HAFloor>('floor', {}),
+        labelRegistry: new Registry<HALabel>('label', {
+            factory: () => new HALabel(this),
+        }),
+        floorRegistry: new Registry<HAFloor>('floor', {
+            factory: () => new HAFloor(this),
+        }),
         areaRegistry: new Registry<HAArea>('area', {
             factory: () => new HAArea(this),
         }),

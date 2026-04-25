@@ -14,6 +14,11 @@ interface RegitryConfig {
     get_method?: string;
 
     event?: string;
+    /**
+     * "state": Event contains new state
+     * "notification": Event is a notification; fetch new data via WS
+     * "refresh": Event is a notification; refresh entire registry
+     */
     event_type?: "notification" | "state" | "refresh";
     factory?: () => any;
 
@@ -138,7 +143,7 @@ export class Registry<T> {
     }
 
     protected getId(record: any) {
-        return this.options.id_key ? record[this.options.id_key] : (record[`${this.registry_key}_id`] ?? record.id);
+        return this.options.id_key ? record[this.options.id_key] : (record.__pk ?? record[`${this.registry_key}_id`] ?? record.id);
     }
 
     protected checkIgnored(id: string, record: any) {

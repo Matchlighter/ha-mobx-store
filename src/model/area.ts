@@ -19,6 +19,16 @@ export class HAArea {
         return (this.label_ids || []).map((label_id) => this.store.get("label", label_id));
     }
 
+    @computed get devices() {
+        // TODO Index Devices by area_id to avoid full scan here
+        return Object.values(this.store.get("device")).filter(d => d.area_id === this.area_id);
+    }
+
+    @computed get entities() {
+        const index = this.store.entityIndex;
+        return index?.getItems("area", this.area_id) ?? Object.values(this.store.get("entity")).filter(e => e.area?.area_id === this.area_id);
+    }
+
     @observable accessor name: string;
     @observable accessor aliases: string[];
     @observable accessor icon: string;
@@ -32,4 +42,6 @@ export class HAArea {
         this.label_ids = labels;
         Object.assign(this, rest);
     }
+
+    get __pk() { return this.area_id; }
 }

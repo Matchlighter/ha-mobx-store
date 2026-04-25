@@ -2,15 +2,21 @@ import { HAMobXStore } from "src";
 import { HAEntity, HAEntityConfig } from "./model/entity";
 import { HassEntity } from "home-assistant-js-websocket";
 import { HADevice } from "./model/device";
+import { HAArea } from "./model/area";
+import { Constructor } from "type-fest";
+import { HALabel } from "./model/label";
 
 type HAPrimitive = number | string | boolean;
-type SearchValue<T = string> = T | T[] | RegExp | ((value: any) => boolean);
+type SearchValue<T = string> = T | T[]
+    | (T extends string ? RegExp : never)
+    | (T extends { name: string } ? RegExp | string | string[] : never)
+    | ((value: T) => boolean);
 
 type ParsedSearchParameter = {
     domain?: SearchValue,
     name?: SearchValue,
-    area?: SearchValue,
-    device?: SearchValue | HADevice,
+    area?: SearchValue<HAArea>,
+    device?: SearchValue<HADevice>,
     labels?: SearchValue[],
     attributes?: { [key: string]: SearchValue<HAPrimitive> },
     state?: SearchValue<HAPrimitive>,
@@ -33,7 +39,7 @@ export class EntityPattern {
                 const parsed = pattern as ParsedSearchParameter;
                 this.parsed = parsed;
                 this.parsed_logic = (ent: HAEntityConfig) => {
-                    if (parsed.domain && !this.match_value(ent.domain, parsed.domain)) {
+                    if (!this.match_value(ent.domain, parsed.domain)) {
                         return false;
                     }
 
@@ -44,23 +50,12 @@ export class EntityPattern {
                         if (!nameMatch) return false;
                     }
 
-                    if (parsed.area) {
-                        const areaName = ent.area?.name;
-                        if (!areaName || !this.match_value(areaName, parsed.area)) {
-                            return false;
-                        }
+                    if (!this.match_value(ent.area, parsed.area)) {
+                        return false;
                     }
 
-                    if (parsed.device) {
-                        const device = ent.device;
-                        if (parsed.device instanceof HADevice) {
-                            if (device !== parsed.device) return false;
-                        } else {
-                            const deviceName = device?.name;
-                            if (!deviceName || !this.match_value(deviceName, parsed.device)) {
-                                return false;
-                            }
-                        }
+                    if (!this.match_value(ent.device, parsed.device)) {
+                        return false;
                     }
 
                     if (parsed.labels) {
@@ -73,15 +68,13 @@ export class EntityPattern {
                         }
                     }
 
-                    if (parsed.attributes) {
-                        for (const [key, value] of Object.entries(parsed.attributes)) {
-                            if (!this.match_value(ent.state?.attributes[key], value)) {
-                                return false;
-                            }
+                    for (const [key, value] of Object.entries(parsed.attributes ?? {})) {
+                        if (!this.match_value(ent.state?.attributes[key], value)) {
+                            return false;
                         }
                     }
 
-                    if (parsed.state && !this.match_value(ent.state?.state, parsed.state)) {
+                    if (!this.match_value(ent.state?.state, parsed.state)) {
                         return false;
                     }
 
@@ -124,81 +117,52 @@ export class EntityPattern {
 
         const candidates: Set<HAEntityConfig>[] = [];
 
-        // domain keys are the domain string itself; match directly
-        if (this.parsed.domain) {
-            const indexMap = index.getIndex("domain");
-            if (indexMap) {
-                const matched = new Set<HAEntityConfig>();
-                for (const [key, entities] of indexMap) {
-                    if (this.match_value(key, this.parsed.domain)) {
-                        for (const e of entities) matched.add(e);
-                    }
-                }
+        const collect = <T>(type: string, ctype?: Constructor<any>, search_term?: SearchValue<T>) => {
+            search_term ??= this.parsed[type];
+            if (search_term === undefined) return true; // No criteria for this type; ignore
 
-                if (matched.size == 0) return [];
-                candidates.push(matched);
-            }
-        }
+            const indexMap = index.getIndex(type);
+            if (!indexMap) return true; // No index for this type; ignore (we'll catch it on the full scan later)
 
-        // area keys are area_id; resolve to area name before matching
-        if (this.parsed.area) {
-            const indexMap = index.getIndex("area");
-            if (indexMap) {
-                const matched = new Set<HAEntityConfig>();
-                for (const [areaId, entities] of indexMap) {
-                    const areaName = store.get("area", areaId)?.name;
-                    if (areaName && this.match_value(areaName, this.parsed.area)) {
-                        for (const e of entities) matched.add(e);
-                    }
-                }
+            const matched = new Set<HAEntityConfig>();
+            const search_terms = Array.isArray(search_term) ? search_term : [search_term];
 
-                if (matched.size == 0) return [];
-                candidates.push(matched);
-            }
-        }
-
-        // device keys are device_id; resolve to device name before matching
-        if (this.parsed.device) {
-            const indexMap = index.getIndex("device");
-            if (indexMap) {
-                const matched = new Set<HAEntityConfig>();
-                if (this.parsed.device instanceof HADevice) {
-                    const deviceEntities = indexMap.get(this.parsed.device.id);
-                    if (deviceEntities) {
-                        for (const e of deviceEntities) matched.add(e);
-                    }
+            for (let search_term of search_terms) {
+                if (ctype && search_term instanceof ctype) {
+                    // If the search term in already an instance, we can directly look up the indexed entities without iterating over all index keys.
+                    const ikey = search_term['__pk'] ?? search_term[`${type}_id`] ?? search_term['id'];
+                    const set = indexMap.get(ikey);
+                    if (set) for (const e of set) matched.add(e);
+                } else if (!ctype && typeof search_term === "string") {
+                    // Same direct-lookup shortcut as above, but for primitive string values (e.g. domain, name) that are indexed directly without needing to resolve an object first.
+                    const set = indexMap.get(search_term);
+                    if (set) for (const e of set) matched.add(e);
                 } else {
-                    for (const [deviceId, entities] of indexMap) {
-                        const deviceName = store.get("device", deviceId)?.name;
-                        if (deviceName && this.match_value(deviceName, this.parsed.device)) {
+                    for (const [id, entities] of indexMap) {
+                        // If there's no constructor, the index is on a primitive value;
+                        //   otherwise it's on an object and we need to resolve it first
+                        const item = !ctype ? id : store.get(type as any, id);
+
+                        if (this.match_value(item, search_term)) {
                             for (const e of entities) matched.add(e);
                         }
                     }
                 }
-
-                if (matched.size == 0) return [];
-                candidates.push(matched);
             }
+
+            if (matched.size == 0) return false;
+
+            candidates.push(matched);
+            return true;
         }
+
+        if (!collect("domain")) return [];
+        if (!collect("area", HAArea)) return [];
+        if (!collect("device", HADevice)) return [];
 
         // Labels: each SearchValue in the array is AND'd.
-        // label keys are label_id; resolve to label name before matching.
-        if (this.parsed.labels?.length) {
-            const labelIndex = index.getIndex("label");
-            if (labelIndex) {
-                for (const labelSearch of this.parsed.labels) {
-                    const matched = new Set<HAEntityConfig>();
-                    for (const [labelId, entities] of labelIndex) {
-                        const labelName = store.get("label", labelId)?.name;
-                        if (labelName && this.match_value(labelName, labelSearch)) {
-                            for (const e of entities) matched.add(e);
-                        }
-                    }
-
-                    if (matched.size == 0) return [];
-                    candidates.push(matched);
-                }
-            }
+        for (let label_pattern of this.parsed.labels ?? []) {
+            if (!collect("label", HALabel, label_pattern)) return [];
         }
 
         if (candidates.length === 0) return null; // No indexed parameters, fallback to full scan
@@ -230,20 +194,27 @@ export class EntityPattern {
         return this.parsed_logic(hae);
     }
 
-    private match_value<T extends HAPrimitive>(value: T, search: SearchValue<T>) {
-        if (typeof search === "function") {
-            return search(value);
-        } else if (search instanceof RegExp) {
-            return search.test(value.toString());
+    private match_value<T>(value: T, search: SearchValue<T>) {
+        if (search === undefined || value === search) return true;
+        if (value == null) return false;
+
+        if (typeof search === "function") return (search as any)(value);
+
+        const svalue = (typeof value === "object" && "name" in value) ? (value as any).name : value.toString();
+        if (svalue === search) return true;
+        if (svalue == null) return false;
+
+        if (search instanceof RegExp) {
+            return search.test(svalue);
         } else if (Array.isArray(search)) {
-            return search.includes(value);
-        } else {
-            return value === search;
+            return search.includes(svalue);
         }
+
+        return false;
     }
 }
 
-function globToSearchValue(str: string): SearchValue {
+function globToSearchValue(str: string): SearchValue<any> {
     if (str.includes("*")) {
         const escaped = str.replace(/[.+^${}()|[\]\\]/g, "\\$&");
         return new RegExp(`^${escaped.replace(/\*/g, ".*")}$`, "i");

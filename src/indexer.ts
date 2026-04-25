@@ -4,8 +4,6 @@ export type Index<T> = Map<any, Set<T>>;
 export type IndexSpec<T> = Record<string, (thing: T) => any>;
 
 function parrEach<T>(arr: T | T[], fn: (item: T) => void) {
-    if (arr == null) return;
-
     if (Array.isArray(arr)) {
         for (const item of arr) fn(item);
     } else {
@@ -99,7 +97,7 @@ export class ObservingIndexer<T> {
 
 const EMPTY_SET: ReadonlySet<any> = new Set();
 
-function addToIndex<T>(index: Map<string, Set<T>>, key: string, value: T) {
+function addToIndex<T, K>(index: Map<K, Set<T>>, key: K, value: T) {
     let set = index.get(key);
     if (!set) {
         set = new Set();
@@ -108,7 +106,7 @@ function addToIndex<T>(index: Map<string, Set<T>>, key: string, value: T) {
     set.add(value);
 }
 
-function removeFromIndex<T>(index: Map<string, Set<T>>, key: string, value: T) {
+function removeFromIndex<T, K>(index: Map<K, Set<T>>, key: K, value: T) {
     const set = index.get(key);
     if (set) {
         set.delete(value);
