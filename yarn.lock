@@ -1967,6 +1967,11 @@ home-assistant-js-websocket@9.4.0:
   resolved "https://registry.yarnpkg.com/home-assistant-js-websocket/-/home-assistant-js-websocket-9.4.0.tgz#e518814aabeea454ef02545f23ea29ada1ec71d3"
   integrity sha512-312TuI63IfKf8G+iWvKmPYIdxWMNojwVk03o9OSpQFFDjSCNAYdCUfuPCFs73SuJ1Xpd4D1Eo11CB33MGMqZ+Q==
 
+home-assistant-types@^2025.1.11:
+  version "2025.1.11"
+  resolved "https://registry.yarnpkg.com/home-assistant-types/-/home-assistant-types-2025.1.11.tgz#4d36fe7677e10f47e5db8039a07b9da0875643c6"
+  integrity sha512-JKJ1/G0sAEH4u4VybM7nZvqMsekSbBfid3pVH03yT56wqJTyUo/mQDnPSFKM/EeRwCqNuD0mSjV67c8qxpbxag==
+
 html-escaper@^2.0.0:
   version "2.0.2"
   resolved "https://registry.yarnpkg.com/html-escaper/-/html-escaper-2.0.2.tgz#dfd60027da36a36dfcbe236262c00a5822681453"

@@ -1,4 +1,4 @@
-import { HAMobXStore } from "src";
+import type { BaseHAMobXStore } from "src";
 import { HAEntity, HAEntityConfig } from "./model/entity";
 import { HassEntity } from "home-assistant-js-websocket";
 import { HADevice } from "./model/device";
@@ -99,7 +99,7 @@ export class EntityPattern {
     //   labels is an array of SearchValues; each entry must match >= 1 entity label (AND across entries)
     // (entity) => boolean
 
-    *entitities(store: HAMobXStore, subset?: Iterable<HAEntityConfig>) {
+    *entitities(store: BaseHAMobXStore, subset?: Iterable<HAEntityConfig>) {
         if (!subset) {
             subset = this.getIndexedSubset(store) ?? Object.values(store.get("entity"));
         }
@@ -111,7 +111,7 @@ export class EntityPattern {
         }
     }
 
-    private getIndexedSubset(store: HAMobXStore): Iterable<HAEntityConfig> | null {
+    private getIndexedSubset(store: BaseHAMobXStore): Iterable<HAEntityConfig> | null {
         const index = store.entityIndex;
         if (!index || !this.parsed) return null;
 
@@ -179,7 +179,7 @@ export class EntityPattern {
         return result;
     }
 
-    matches(store: HAMobXStore, entity: HAEntity | HassEntity | string) {
+    matches(store: BaseHAMobXStore, entity: HAEntity | HassEntity | string) {
         let hae: HAEntityConfig;
         if (typeof entity === "string") {
             hae = store.get("entity", entity);

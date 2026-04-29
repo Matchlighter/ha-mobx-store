@@ -1,5 +1,6 @@
 import { Connection, HassEvent } from "home-assistant-js-websocket";
-import { action, observable, runInAction } from "mobx";
+import { action, observable, runInAction, createAtom, onBecomeUnobserved, _isComputingDerivation } from "mobx";
+import type { IAtom } from "mobx/dist/internal";
 
 import { throttle } from "@matchlighter/common_library/limit";
 import { sync_to_observable } from "@matchlighter/common_library/sync_observable";
@@ -7,7 +8,7 @@ import { sync_to_observable } from "@matchlighter/common_library/sync_observable
 import { UpdateFromHAState } from "./model";
 import { DeepReadonly } from "./util";
 
-interface RegitryConfig {
+export interface RegistryConfig<T> {
     id_key?: string;
 
     list_method?: string;
@@ -20,15 +21,133 @@ interface RegitryConfig {
      * "refresh": Event is a notification; refresh entire registry
      */
     event_type?: "notification" | "state" | "refresh";
-    factory?: () => any;
+    factory?: () => T;
 
     ignore?: (record: any) => boolean;
 }
 
-export class Registry<T> {
+export interface IRegistry<T> {
+    isInitialized: boolean;
+    entries: DeepReadonly<{ [key: string]: T }>;
+    get(id: string): DeepReadonly<T>;
+}
+
+const eqSet = (xs, ys) =>
+    xs.size === ys.size &&
+    [...xs].every((x) => ys.has(x));
+
+export class FrontendLinkedRegistry<T> implements IRegistry<T> {
+    private collectionAtom: IAtom;
+    private entryObjects = new Map<string, T>();
+    private entryAtoms = new Map<string, IAtom>();
+
+    constructor(readonly _hass_key: string, readonly options: {
+        factory?: RegistryConfig<T>['factory'],
+    }) {
+
+    }
+
+    @observable private accessor _initialized = false;
+    get isInitialized() { return this._initialized; }
+
+    private _lastkeys: Set<string>;
+    private _lastdata: any;
+
+    @action
+    updateHassObject(hass: any) {
+        const data = hass[this._hass_key] || {};
+        const keyset = new Set(Object.keys(data));
+
+        this._initialized = true;
+
+        if (this._lastdata) {
+            if (!eqSet(keyset, this._lastkeys)) this.collectionAtom.reportChanged();
+
+            for (const key of keyset) {
+                if (!this._lastkeys.has(key)) {
+                    this.entryAtoms.get(key)?.reportChanged();
+                } else if (data[key] !== this._lastdata[key]) {
+                    if (this.entryObjects.has(key)) {
+                        sync_to_observable(this.entryObjects.get(key), data[key], {});
+                    } else {
+                        this.entryAtoms.get(key)?.reportChanged();
+                    }
+                }
+            }
+        }
+
+        this._lastdata = data;
+        this._lastkeys = keyset;
+    }
+
+    private makeEntry(value: any): T {
+        if (!value) return null;
+
+        if (this.options.factory) {
+            const constructed = this.options.factory();
+            for (const [k, v] of Object.entries(value)) {
+                let descriptor: PropertyDescriptor | undefined;
+                let proto: any = constructed;
+                while (proto) {
+                    descriptor = Object.getOwnPropertyDescriptor(proto, k);
+                    if (descriptor) break;
+                    proto = Object.getPrototypeOf(proto);
+                }
+                if (descriptor && descriptor.get && !descriptor.set) continue;
+                (constructed as any)[k] = v;
+            }
+            return constructed;
+        } else {
+            return value;
+        }
+    }
+
+    get(id: string): DeepReadonly<T> {
+        const entry = this._lastdata?.[id];
+
+        if (_isComputingDerivation()) {
+            let atom = this.entryAtoms.get(id);
+            let obsobj = this.entryObjects.get(id);
+
+            if (!atom) {
+                atom = createAtom(`RegistryEntry<${id}>`);
+                obsobj = this.makeEntry(entry);
+
+                onBecomeUnobserved(atom, () => {
+                    this.entryAtoms.delete(id);
+                    this.entryObjects.delete(id);
+                });
+
+                this.entryAtoms.set(id, atom);
+                this.entryObjects.set(id, obsobj);
+            }
+
+            return obsobj as any;
+        } else {
+            return this.makeEntry(entry) as any;
+        }
+    }
+
+    get entries() {
+        return new Proxy(this._lastdata || {}, {
+            get: (target, prop: string) => {
+                return this.get(prop);
+            },
+            ownKeys: (target) => {
+                this.collectionAtom.reportObserved();
+                return Object.keys(this._lastdata || {});
+            },
+            has: (target, prop: string) => {
+                return !!this.get(prop);
+            },
+        });
+    }
+}
+
+export class Registry<T> implements IRegistry<T> {
     constructor(
         private readonly registry_key: string,
-        private readonly options: RegitryConfig,
+        private readonly options: RegistryConfig<T>,
     ) {
         options.list_method ||= `config/${registry_key}_registry/list`;
         options.get_method ||= `config/${registry_key}_registry/get`;

@@ -1,6 +1,6 @@
 {
   "name": "@matchlighter/ha-mobx-store",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Shared Functions, Helpers, Patterns & Utilities for Apps and Libraries",
   "author": "Matchlighter",
   "homepage": "",
@@ -45,7 +45,8 @@
     "mobx": ">=6.11"
   },
   "dependencies": {
-    "@matchlighter/common_library": "^1.6.14"
+    "@matchlighter/common_library": "^1.6.14",
+    "home-assistant-types": "^2025.1.11"
   },
   "devDependencies": {
     "@babel/core": "^7.24.7",
