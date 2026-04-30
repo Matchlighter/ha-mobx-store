@@ -124,7 +124,7 @@ export abstract class BaseHAMobXStore {
 }
 
 export type FrontendHassProxy = Omit<HomeAssistant, 'states' | 'entities' | 'devices' | 'labels' | 'floors' | 'areas'> & {
-    states: Record<string, HAEntityConfig>;
+    states: Record<string, HAEntity>;
     entities: Record<string, HAEntityConfig>;
     devices: Record<string, HADevice>;
     labels: Record<string, HALabel>;
