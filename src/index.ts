@@ -123,6 +123,15 @@ export abstract class BaseHAMobXStore {
     }
 }
 
+export type FrontendHassProxy = Omit<HomeAssistant, 'states' | 'entities' | 'devices' | 'labels' | 'floors' | 'areas'> & {
+    states: Record<string, HAEntityConfig>;
+    entities: Record<string, HAEntityConfig>;
+    devices: Record<string, HADevice>;
+    labels: Record<string, HALabel>;
+    floors: Record<string, HAFloor>;
+    areas: Record<string, HAArea>;
+};
+
 export class HAWebMobXStore extends BaseHAMobXStore {
     constructor(hass?: HomeAssistant) {
         super();
@@ -151,7 +160,7 @@ export class HAWebMobXStore extends BaseHAMobXStore {
         });
     }
 
-    createProxyHass(): HomeAssistant {
+    createProxyHass(): FrontendHassProxy {
         const proxy = new Proxy({}, {
             get: (_target, prop) => {
                 if (prop === "config") return this.ha_config;
