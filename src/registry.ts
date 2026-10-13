@@ -53,9 +53,14 @@ export class FrontendLinkedRegistry<T> implements IRegistry<T> {
     private _lastkeys: Set<string>;
     private _lastdata: any;
 
-    @action
     updateHassObject(hass: any) {
-        const data = hass[this._hass_key] || {};
+        this.updateData(hass[this._hass_key]);
+    }
+
+    /** Replaces the registry contents with `data` (records keyed by id). Changed records must be new objects. */
+    @action
+    updateData(data: Record<string, any> | undefined) {
+        data ||= {};
         const keyset = new Set(Object.keys(data));
         const lastdata = this._lastdata;
 
@@ -134,6 +139,13 @@ export class FrontendLinkedRegistry<T> implements IRegistry<T> {
             has: (target, prop) => {
                 if (typeof prop !== "string") return Reflect.has(target, prop);
                 return !!this.get(prop);
+            },
+            // Reflect current data, not the (possibly stale) proxy target, so a long-lived `entries`
+            // proxy enumerates entries added later (Object.entries/values consult descriptors)
+            getOwnPropertyDescriptor: (target, prop) => {
+                if (typeof prop !== "string") return Reflect.getOwnPropertyDescriptor(target, prop);
+                if (!this._lastdata || !Object.prototype.hasOwnProperty.call(this._lastdata, prop)) return undefined;
+                return { value: this.get(prop), enumerable: true, configurable: true, writable: false };
             },
         });
     }

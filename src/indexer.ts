@@ -1,4 +1,4 @@
-import { observe, reaction } from "mobx";
+import { reaction } from "mobx";
 
 export type Index<T> = Map<any, Set<T>>;
 export type IndexSpec<T> = Record<string, (thing: T) => any>;
@@ -12,23 +12,30 @@ function parrEach<T>(arr: T | T[], fn: (item: T) => void) {
 }
 
 export class ObservingIndexer<T> {
+    /**
+     * `coll` may be any MobX-observable collection, including a registry `entries` proxy:
+     * a reaction tracks its keys and entry identities, so entries replaced by the registry get re-indexed.
+     */
     constructor(private _index_defs: IndexSpec<T>, coll: Record<string, T>) {
-        // Start listening for future add/remove before bootstrapping
-        this._disposeObserver = observe(coll, (change) => {
-            if (change.type === "add") {
-                this.trackEntity(change.name as string, change.newValue as T);
-            } else if (change.type === "remove") {
-                this.untrackEntity(change.name as string, change.oldValue as T);
-            }
-        });
-
-        // Bootstrap existing entities
-        for (const [id, item] of Object.entries(coll)) {
-            this.trackEntity(id, item);
-        }
-
         for (let indexName of Object.keys(this._index_defs)) {
             this._indices[indexName] = new Map();
+        }
+
+        this._disposeObserver = reaction(
+            () => new Map(Object.entries(coll)),
+            (current) => this.syncItems(current),
+            { fireImmediately: true },
+        );
+    }
+
+    private _tracked = new Map<string, T>();
+
+    private syncItems(current: Map<string, T>) {
+        for (const [id, item] of this._tracked) {
+            if (current.get(id) !== item) this.untrackEntity(id, item);
+        }
+        for (const [id, item] of current) {
+            if (item && this._tracked.get(id) !== item) this.trackEntity(id, item);
         }
     }
 
@@ -66,9 +73,11 @@ export class ObservingIndexer<T> {
         }
 
         this._itemDisposers.set(itemId, disposers);
+        this._tracked.set(itemId, item);
     }
 
     private untrackEntity(itemId: string, item: T) {
+        this._tracked.delete(itemId);
         // Dispose reactions first to prevent them from firing during cleanup
         const disposers = this._itemDisposers.get(itemId);
         if (disposers) {
@@ -89,6 +98,7 @@ export class ObservingIndexer<T> {
             for (const d of disposers) d();
         }
         this._itemDisposers.clear();
+        this._tracked.clear();
         for (let index of Object.values(this._indices)) {
             index.clear();
         }

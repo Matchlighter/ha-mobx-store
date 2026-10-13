@@ -74,7 +74,7 @@ export class HAEntityConfig {
 
     @computed.struct get labels() {
         const label_ids = [...this.label_ids || [], ...this.device?.label_ids || []];
-        return label_ids.map((label_id) => this.store.get("label", label_id));
+        return label_ids.map((label_id) => this.store.get("label", label_id)).filter(Boolean);
     }
 
     [UpdateFromHAState](new_state: any) {

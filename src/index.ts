@@ -11,6 +11,7 @@ import { HAFloor } from "./model/floor";
 import { HALabel } from "./model/label";
 
 import { IndexSpec, ObservingIndexer } from "./indexer";
+import { LabelRegistryEntry, subscribeLabelRegistry } from "./label_registry";
 import { FrontendLinkedRegistry, IRegistry, Registry, RegistryConfig } from "./registry";
 import { EntityPattern, SearchParameter } from "./search";
 import { DeepReadonly } from "./util";
@@ -18,7 +19,7 @@ import { DeepReadonly } from "./util";
 const INDICES: IndexSpec<HAEntityConfig> = {
     domain: (e) => e.domain,
     area: (e) => e.area?.area_id,
-    label: (e) => e.labels.map(l => l.label_id),
+    label: (e) => [...e.label_ids || [], ...e.device?.label_ids || []],
     device: (e) => e.device_id,
 }
 
@@ -97,6 +98,12 @@ export abstract class BaseHAMobXStore {
         return this.entityIndex;
     }
 
+    /** Releases subscriptions and indices held by this store. */
+    dispose() {
+        this.entityIndex?.dispose();
+        this.entityIndex = undefined;
+    }
+
     searchEntities(criteria: SearchParameter) {
         const s = new EntityPattern(criteria);
         return s.entitities(this);
@@ -158,10 +165,50 @@ export class HAWebMobXStore extends BaseHAMobXStore {
         this._hass = hass;
         runInAction(() => {
             this.haConfigStore = hass.config;
-            for (let r of Object.values(this._registries)) {
+            for (let [key, r] of Object.entries(this._registries)) {
+                if (key === "labelRegistry") continue;
                 r.updateHassObject(hass);
             }
         });
+        this.syncLabelSource(hass);
+    }
+
+    // HA frontend `hass` has no `labels`; the label registry then comes over the websocket.
+    // A `hass.labels` (e.g. test mocks) takes precedence.
+    private _labelConnection?: Connection;
+    private _unsubLabels?: () => void;
+    private _wsLabels?: Record<string, LabelRegistryEntry>;
+
+    private syncLabelSource(hass: any) {
+        const labelRegistry = this._registries.labelRegistry;
+        if ("labels" in hass) {
+            this.setLabelConnection(undefined);
+            labelRegistry.updateHassObject(hass);
+            return;
+        }
+
+        this.setLabelConnection(hass.connection);
+        // Mark initialized (possibly empty) until labels arrive
+        if (!labelRegistry.isInitialized) labelRegistry.updateData(this._wsLabels);
+    }
+
+    private setLabelConnection(conn: Connection | undefined) {
+        if (conn === this._labelConnection) return;
+        this._unsubLabels?.();
+        this._unsubLabels = undefined;
+        this._wsLabels = undefined;
+        this._labelConnection = conn;
+        if (!conn) return;
+
+        this._unsubLabels = subscribeLabelRegistry(conn, (labels) => {
+            this._wsLabels = Object.fromEntries(labels.map((l) => [l.label_id, l]));
+            this._registries.labelRegistry.updateData(this._wsLabels);
+        });
+    }
+
+    dispose() {
+        this.setLabelConnection(undefined);
+        super.dispose();
     }
 
     createProxyHass(): FrontendHassProxy {

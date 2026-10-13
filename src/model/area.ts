@@ -16,7 +16,7 @@ export class HAArea {
     // Labels
     @observable accessor label_ids: string[];
     @computed.struct get labels() {
-        return (this.label_ids || []).map((label_id) => this.store.get("label", label_id));
+        return (this.label_ids || []).map((label_id) => this.store.get("label", label_id)).filter(Boolean);
     }
 
     @computed get devices() {
