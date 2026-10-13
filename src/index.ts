@@ -200,10 +200,15 @@ export class HAWebMobXStore extends BaseHAMobXStore {
         this._labelConnection = conn;
         if (!conn) return;
 
-        this._unsubLabels = subscribeLabelRegistry(conn, (labels) => {
-            this._wsLabels = Object.fromEntries(labels.map((l) => [l.label_id, l]));
-            this._registries.labelRegistry.updateData(this._wsLabels);
-        });
+        // Labels are optional: a partial/stub connection (tests, minimal card mounts) must not break `set hass`
+        try {
+            this._unsubLabels = subscribeLabelRegistry(conn, (labels) => {
+                this._wsLabels = Object.fromEntries(labels.map((l) => [l.label_id, l]));
+                this._registries.labelRegistry.updateData(this._wsLabels);
+            });
+        } catch (err) {
+            console.warn("ha-mobx-store: cannot subscribe to label registry; labels unavailable", err);
+        }
     }
 
     dispose() {

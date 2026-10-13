@@ -138,6 +138,23 @@ describe("HAWebMobXStore label registry (websocket)", () => {
         expect(conn.subscriberCount("label_registry_updated")).toBe(0);
     });
 
+    it("tolerates a partial/stub connection (no addEventListener/sendMessagePromise): labels stay empty, no throw", async () => {
+        // Minimal hass as mounted by downstream tests/cards: connection only stubs subscribeEvents.
+        const hass = realHass({ subscribeEvents: async () => () => {} });
+        const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const store = makeStore(hass);
+            const proxy = store.createProxyHass();
+            await flush();
+            expect(proxy.labels).toEqual({});
+            expect(proxy.entities["light.kitchen"].labels).toEqual([]);
+            expect(() => { store.hass = { ...hass }; }).not.toThrow();
+            expect(warn).toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
     it("prefers hass.labels when present (does not use the websocket)", async () => {
         const conn = fakeConnection(LABELS);
         const store = makeStore({ ...realHass(conn), labels: { mock: { label_id: "mock", name: "Mock" } } });
