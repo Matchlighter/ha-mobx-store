@@ -1,3 +1,5 @@
+import { observable as mobxObservable, runInAction as mobxRunInAction } from "mobx";
+import { ObservingIndexer } from "./indexer";
 import { autorun } from "mobx";
 
 import { HAWebMobXStore } from "./index";
@@ -193,5 +195,48 @@ describe("HAWebMobXStore.enableEntityIndex", () => {
 
         expect(store.get("label", "wall").entities).toBeDefined();
         expect([...store.get("label", "wall").entities].map((e) => e.entity_id)).toEqual(["switch.fan"]);
+    });
+    it("untracks removed entities and indexes late additions in O(1) (no collection rescan)", async () => {
+        const conn = fakeConnection(LABELS);
+        const hass = realHass(conn);
+        const many: Record<string, any> = {};
+        for (let i = 0; i < 500; i++) many[`sensor.s${i}`] = { entity_id: `sensor.s${i}`, labels: [] };
+        const base = { ...hass, entities: { ...hass.entities, ...many } };
+        const store = makeStore(base);
+        await flush();
+
+        const index = store.enableEntityIndex();
+        const ids = (name: string, key: string) => [...index.getItems(name, key)].map((e) => e.entity_id).sort();
+        expect(index.getItems("domain", "sensor").size).toBe(500);
+
+        const track = jest.spyOn(index as any, "trackEntity");
+        const untrack = jest.spyOn(index as any, "untrackEntity");
+
+        store.hass = { ...base, entities: { ...base.entities, "switch.new": { entity_id: "switch.new", labels: ["wall"] } } };
+        expect(track).toHaveBeenCalledTimes(1);
+        expect(untrack).not.toHaveBeenCalled();
+        expect(ids("domain", "switch")).toEqual(["switch.new"]);
+
+        const { "light.kitchen": _removed, ...rest } = base.entities as any;
+        track.mockClear();
+        store.hass = { ...base, entities: { ...rest, "switch.new": { entity_id: "switch.new", labels: ["wall"] } } };
+        expect(untrack).toHaveBeenCalledTimes(1);
+        expect(track).not.toHaveBeenCalled();
+        expect(ids("domain", "light")).toEqual([]);
+        expect(ids("label", "wall")).toEqual(["switch.new"]);
+    });
+});
+
+describe("ObservingIndexer on a plain observable object (WS registry shape)", () => {
+    it("tracks adds/removes via observe()", () => {
+        const coll: any = mobxObservable({ a: { id: "a", kind: "x" } }, {}, { deep: false });
+        const index = new ObservingIndexer<any>({ kind: (t: any) => t.kind }, coll);
+        const kinds = (k: string) => [...index.getItems("kind", k)].map((t: any) => t.id);
+        expect(kinds("x")).toEqual(["a"]);
+        mobxRunInAction(() => { coll.b = { id: "b", kind: "y" }; });
+        expect(kinds("y")).toEqual(["b"]);
+        mobxRunInAction(() => { delete coll.a; });
+        expect(kinds("x")).toEqual([]);
+        index.dispose();
     });
 });

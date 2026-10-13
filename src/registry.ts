@@ -1,5 +1,5 @@
 import { Connection, HassEvent } from "home-assistant-js-websocket";
-import { action, observable, runInAction, createAtom, _isComputingDerivation } from "mobx";
+import { action, observable, runInAction, createAtom, _isComputingDerivation, type ObservableMap } from "mobx";
 import type { IAtom } from "mobx/dist/internal";
 
 import { throttle } from "@matchlighter/common_library/limit";
@@ -29,6 +29,11 @@ export interface RegistryConfig<T> {
 export interface IRegistry<T> {
     isInitialized: boolean;
     entries: DeepReadonly<{ [key: string]: T }>;
+    /**
+     * A MobX-observable collection of live entries, suitable for `observe()` (O(1) add/remove notifications).
+     * Used by `ObservingIndexer`.
+     */
+    readonly observableEntries: Record<string, T> | ObservableMap<string, T>;
     get(id: string): DeepReadonly<T>;
 }
 
@@ -40,6 +45,9 @@ export class FrontendLinkedRegistry<T> implements IRegistry<T> {
     private collectionAtom: IAtom = createAtom(`RegistryCollection<${this._hass_key}>`);
     private entryObjects = new Map<string, T>();
     private entryAtoms = new Map<string, IAtom>();
+    /** Ids whose models are held by `observableEntries` (kept live even when not observed). */
+    private pinned = new Set<string>();
+    private _observableEntries?: ObservableMap<string, T>;
 
     constructor(readonly _hass_key: string, readonly options: {
         factory?: RegistryConfig<T>['factory'],
@@ -68,27 +76,66 @@ export class FrontendLinkedRegistry<T> implements IRegistry<T> {
         this._lastdata = data;
         this._lastkeys = keyset;
 
-        if (!lastdata) return;
+        if (lastdata) {
+            const lastkeys = new Set(Object.keys(lastdata));
+            if (!eqSet(keyset, lastkeys)) this.collectionAtom.reportChanged();
 
-        const lastkeys = new Set(Object.keys(lastdata));
-        if (!eqSet(keyset, lastkeys)) this.collectionAtom.reportChanged();
+            for (const key of new Set([...keyset, ...lastkeys])) {
+                if (data[key] === lastdata[key]) continue;
 
-        for (const key of new Set([...keyset, ...lastkeys])) {
-            if (data[key] === lastdata[key]) continue;
+                const atom = this.entryAtoms.get(key);
+                if (!atom) continue;
 
-            const atom = this.entryAtoms.get(key);
-            if (!atom) continue;
-
-            const current = this.entryObjects.get(key);
-            if (current && data[key]) {
-                // Keep model identity; observable fields notify their own observers
-                applyRecord(current, data[key], lastdata[key]);
-            } else {
-                // Entry appeared or disappeared
-                this.entryObjects.set(key, this.makeEntry(data[key]));
-                atom.reportChanged();
+                const current = this.entryObjects.get(key);
+                if (current && data[key]) {
+                    // Keep model identity; observable fields notify their own observers
+                    applyRecord(current, data[key], lastdata[key]);
+                } else {
+                    // Entry appeared or disappeared
+                    this.entryObjects.set(key, this.makeEntry(data[key]));
+                    atom.reportChanged();
+                }
             }
         }
+
+        this.syncObservableEntries(data, lastdata);
+    }
+
+    /** Applies key adds/removes to `observableEntries` (if it has been requested). */
+    private syncObservableEntries(data: Record<string, any>, lastdata: Record<string, any> | undefined) {
+        const map = this._observableEntries;
+        if (!map) return;
+
+        for (const key of Object.keys(data)) {
+            if (!lastdata || !(key in lastdata)) map.set(key, this.pinEntry(key));
+        }
+        for (const key of Object.keys(lastdata || {})) {
+            if (!(key in data)) {
+                map.delete(key);
+                this.pinned.delete(key);
+            }
+        }
+    }
+
+    /** Ensures a live (kept-updated) model exists for `id` and returns it. */
+    private pinEntry(id: string): T {
+        this.pinned.add(id);
+        if (!this.entryAtoms.has(id)) {
+            this.entryAtoms.set(id, createAtom(`RegistryEntry<${id}>`));
+            this.entryObjects.set(id, this.makeEntry(this._lastdata?.[id]));
+        }
+        return this.entryObjects.get(id);
+    }
+
+    get observableEntries(): ObservableMap<string, T> {
+        if (!this._observableEntries) {
+            const map = observable.map<string, T>({}, { deep: false, name: `RegistryEntries<${this._hass_key}>` });
+            runInAction(() => {
+                for (const id of Object.keys(this._lastdata || {})) map.set(id, this.pinEntry(id));
+            });
+            this._observableEntries = map;
+        }
+        return this._observableEntries;
     }
 
     private makeEntry(value: any): T {
@@ -111,6 +158,7 @@ export class FrontendLinkedRegistry<T> implements IRegistry<T> {
 
             if (!atom) {
                 atom = createAtom(`RegistryEntry<${id}>`, undefined, () => {
+                    if (this.pinned.has(id)) return;
                     this.entryAtoms.delete(id);
                     this.entryObjects.delete(id);
                 });
@@ -200,6 +248,7 @@ export class Registry<T> implements IRegistry<T> {
 
     @observable.shallow private accessor _registry: { [key: string]: T } = {};
     get entries(): DeepReadonly<typeof this._registry> { return this._registry as any; }
+    get observableEntries() { return this._registry; }
 
     get(id: string) {
         return this.entries[id];

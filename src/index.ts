@@ -93,7 +93,7 @@ export abstract class BaseHAMobXStore {
 
     enableEntityIndex() {
         if (!this.entityIndex) {
-            this.entityIndex = new ObservingIndexer(INDICES, this.get("entity"));
+            this.entityIndex = new ObservingIndexer(INDICES, this.registries.entityRegistry.observableEntries as any);
         }
         return this.entityIndex;
     }
