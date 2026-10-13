@@ -1,5 +1,5 @@
 import { computed } from "mobx";
-import { HAMobXStore } from "src";
+import type { HAMobXStore } from "../";
 
 export class HAFloor {
     constructor(private store: HAMobXStore) { }

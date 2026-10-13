@@ -1,4 +1,4 @@
-import type { BaseHAMobXStore } from "src";
+import type { BaseHAMobXStore } from "./index";
 import { HAEntity, HAEntityConfig } from "./model/entity";
 import { HassEntity } from "home-assistant-js-websocket";
 import { HADevice } from "./model/device";
