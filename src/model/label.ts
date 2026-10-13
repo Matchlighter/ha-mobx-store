@@ -1,16 +1,16 @@
-import { computed } from "mobx";
-import { HAMobXStore } from "src";
+import { computed, observable } from "mobx";
+import type { HAMobXStore } from "../";
 
 export class HALabel {
     constructor(private store: HAMobXStore) { }
-    
-    color;
-    created_at;
-    description;
-    icon;
-    label_id;
-    name;
-    modified_at;
+
+    @observable accessor color: string | null;
+    @observable accessor created_at: number;
+    @observable accessor description: string | null;
+    @observable accessor icon: string | null;
+    @observable accessor label_id: string;
+    @observable accessor name: string;
+    @observable accessor modified_at: number;
 
     @computed get entities() {
         const index = this.store.entityIndex;

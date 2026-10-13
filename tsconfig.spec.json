@@ -1,7 +1,11 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "types": ["jest"]
+    "types": ["jest"],
+    // ts-jest forces Node10 resolution, which ignores package.json `exports` subpaths
+    "paths": {
+      "@matchlighter/common_library/*": ["node_modules/@matchlighter/common_library/lib/*"]
+    }
   },
   "include": [
     "./src/**/*.spec.ts",

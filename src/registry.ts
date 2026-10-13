@@ -1,5 +1,5 @@
 import { Connection, HassEvent } from "home-assistant-js-websocket";
-import { action, observable, runInAction, createAtom, onBecomeUnobserved, _isComputingDerivation } from "mobx";
+import { action, observable, runInAction, createAtom, _isComputingDerivation, type ObservableSet } from "mobx";
 import type { IAtom } from "mobx/dist/internal";
 
 import { throttle } from "@matchlighter/common_library/limit";
@@ -30,6 +30,25 @@ export interface IRegistry<T> {
     isInitialized: boolean;
     entries: DeepReadonly<{ [key: string]: T }>;
     get(id: string): DeepReadonly<T>;
+    /**
+     * Opens an `IndexSource` for `ObservingIndexer`. Call `release()` on the returned source when done
+     * so the registry can drop any bookkeeping it keeps only for indexing.
+     */
+    indexSource(): IndexSource<T>;
+}
+
+/**
+ * What `ObservingIndexer` needs from a collection:
+ * - `keys`: an `observe()`-able MobX collection whose keys (object/map) or values (set) are the item ids,
+ *   so adds/removes are delivered in O(1);
+ * - `resolve(id)`: returns the live item; it is read inside the indexer's per-item reactions, so it must be
+ *   MobX-tracked (that observation is what keeps lazily-materialised models alive and updated);
+ * - `release()`: called when the indexer is disposed.
+ */
+export interface IndexSource<T> {
+    keys: object;
+    resolve(id: string): T;
+    release(): void;
 }
 
 const eqSet = (xs, ys) =>
@@ -37,9 +56,12 @@ const eqSet = (xs, ys) =>
     [...xs].every((x) => ys.has(x));
 
 export class FrontendLinkedRegistry<T> implements IRegistry<T> {
-    private collectionAtom: IAtom;
+    private collectionAtom: IAtom = createAtom(`RegistryCollection<${this._hass_key}>`);
     private entryObjects = new Map<string, T>();
     private entryAtoms = new Map<string, IAtom>();
+    /** Ids currently in the registry; only maintained while an index holds a source (see `indexSource`). */
+    private keySet?: ObservableSet<string>;
+    private keySetUsers = 0;
 
     constructor(readonly _hass_key: string, readonly options: {
         factory?: RegistryConfig<T>['factory'],
@@ -53,31 +75,80 @@ export class FrontendLinkedRegistry<T> implements IRegistry<T> {
     private _lastkeys: Set<string>;
     private _lastdata: any;
 
-    @action
     updateHassObject(hass: any) {
-        const data = hass[this._hass_key] || {};
+        this.updateData(hass[this._hass_key]);
+    }
+
+    /** Replaces the registry contents with `data` (records keyed by id). Changed records must be new objects. */
+    @action
+    updateData(data: Record<string, any> | undefined) {
+        data ||= {};
         const keyset = new Set(Object.keys(data));
+        const lastdata = this._lastdata;
 
         this._initialized = true;
+        this._lastdata = data;
+        this._lastkeys = keyset;
 
-        if (this._lastdata) {
-            if (!eqSet(keyset, this._lastkeys)) this.collectionAtom.reportChanged();
+        if (lastdata) {
+            const lastkeys = new Set(Object.keys(lastdata));
+            if (!eqSet(keyset, lastkeys)) this.collectionAtom.reportChanged();
 
-            for (const key of keyset) {
-                if (!this._lastkeys.has(key)) {
-                    this.entryAtoms.get(key)?.reportChanged();
-                } else if (data[key] !== this._lastdata[key]) {
-                    if (this.entryObjects.has(key)) {
-                        sync_to_observable(this.entryObjects.get(key), data[key], {});
-                    } else {
-                        this.entryAtoms.get(key)?.reportChanged();
-                    }
+            for (const key of new Set([...keyset, ...lastkeys])) {
+                if (data[key] === lastdata[key]) continue;
+
+                const atom = this.entryAtoms.get(key);
+                if (!atom) continue;
+
+                const current = this.entryObjects.get(key);
+                if (current && data[key]) {
+                    // Keep model identity; observable fields notify their own observers
+                    applyRecord(current, data[key], lastdata[key]);
+                } else {
+                    // Entry appeared or disappeared
+                    this.entryObjects.set(key, this.makeEntry(data[key]));
+                    atom.reportChanged();
                 }
             }
         }
 
-        this._lastdata = data;
-        this._lastkeys = keyset;
+        this.syncKeySet(keyset, lastdata);
+    }
+
+    /** Applies key adds/removes to `keySet` (no-op unless an index is open). */
+    private syncKeySet(keyset: Set<string>, lastdata: Record<string, any> | undefined) {
+        const keys = this.keySet;
+        if (!keys) return;
+
+        for (const key of keyset) {
+            if (!lastdata || !(key in lastdata)) keys.add(key);
+        }
+        for (const key of Object.keys(lastdata || {})) {
+            if (!keyset.has(key)) keys.delete(key);
+        }
+    }
+
+    indexSource(): IndexSource<T> {
+        if (!this.keySet) {
+            const keys = observable.set<string>([], { name: `RegistryKeys<${this._hass_key}>` });
+            runInAction(() => {
+                for (const id of Object.keys(this._lastdata || {})) keys.add(id);
+            });
+            this.keySet = keys;
+        }
+        this.keySetUsers++;
+
+        let released = false;
+        return {
+            keys: this.keySet,
+            // Read inside the indexer's reactions: observing the entry atom keeps the model cached and updated
+            resolve: (id) => this.get(id) as T,
+            release: () => {
+                if (released) return;
+                released = true;
+                if (--this.keySetUsers === 0) this.keySet = undefined;
+            },
+        };
     }
 
     private makeEntry(value: any): T {
@@ -85,17 +156,7 @@ export class FrontendLinkedRegistry<T> implements IRegistry<T> {
 
         if (this.options.factory) {
             const constructed = this.options.factory();
-            for (const [k, v] of Object.entries(value)) {
-                let descriptor: PropertyDescriptor | undefined;
-                let proto: any = constructed;
-                while (proto) {
-                    descriptor = Object.getOwnPropertyDescriptor(proto, k);
-                    if (descriptor) break;
-                    proto = Object.getPrototypeOf(proto);
-                }
-                if (descriptor && descriptor.get && !descriptor.set) continue;
-                (constructed as any)[k] = v;
-            }
+            applyRecord(constructed, value);
             return constructed;
         } else {
             return value;
@@ -107,22 +168,19 @@ export class FrontendLinkedRegistry<T> implements IRegistry<T> {
 
         if (_isComputingDerivation()) {
             let atom = this.entryAtoms.get(id);
-            let obsobj = this.entryObjects.get(id);
 
             if (!atom) {
-                atom = createAtom(`RegistryEntry<${id}>`);
-                obsobj = this.makeEntry(entry);
-
-                onBecomeUnobserved(atom, () => {
+                atom = createAtom(`RegistryEntry<${id}>`, undefined, () => {
                     this.entryAtoms.delete(id);
                     this.entryObjects.delete(id);
                 });
 
                 this.entryAtoms.set(id, atom);
-                this.entryObjects.set(id, obsobj);
+                this.entryObjects.set(id, this.makeEntry(entry));
             }
 
-            return obsobj as any;
+            atom.reportObserved();
+            return this.entryObjects.get(id) as any;
         } else {
             return this.makeEntry(entry) as any;
         }
@@ -130,17 +188,58 @@ export class FrontendLinkedRegistry<T> implements IRegistry<T> {
 
     get entries() {
         return new Proxy(this._lastdata || {}, {
-            get: (target, prop: string) => {
+            get: (target, prop) => {
+                if (typeof prop !== "string") return Reflect.get(target, prop);
                 return this.get(prop);
             },
             ownKeys: (target) => {
                 this.collectionAtom.reportObserved();
                 return Object.keys(this._lastdata || {});
             },
-            has: (target, prop: string) => {
+            has: (target, prop) => {
+                if (typeof prop !== "string") return Reflect.has(target, prop);
                 return !!this.get(prop);
             },
+            // Reflect current data, not the (possibly stale) proxy target, so a long-lived `entries`
+            // proxy enumerates entries added later (Object.entries/values consult descriptors)
+            getOwnPropertyDescriptor: (target, prop) => {
+                if (typeof prop !== "string") return Reflect.getOwnPropertyDescriptor(target, prop);
+                if (!this._lastdata || !Object.prototype.hasOwnProperty.call(this._lastdata, prop)) return undefined;
+                return { value: this.get(prop), enumerable: true, configurable: true, writable: false };
+            },
         });
+    }
+}
+
+/** Assigns `record` onto a model instance, skipping getter-only (computed) properties. */
+function assignFields(model: any, record: any) {
+    for (const [k, v] of Object.entries(record)) {
+        let descriptor: PropertyDescriptor | undefined;
+        let proto: any = model;
+        while (proto) {
+            descriptor = Object.getOwnPropertyDescriptor(proto, k);
+            if (descriptor) break;
+            proto = Object.getPrototypeOf(proto);
+        }
+        if (descriptor && descriptor.get && !descriptor.set) continue;
+        model[k] = v;
+    }
+}
+
+/**
+ * Applies a raw HA record onto a model (via its `[UpdateFromHAState]` mapping when present).
+ * Keys present in `previous` but missing from `record` are cleared.
+ */
+function applyRecord(model: any, record: any, previous?: any) {
+    const full = { ...record };
+    for (const k of Object.keys(previous || {})) {
+        if (!(k in full)) full[k] = undefined;
+    }
+
+    if (model[UpdateFromHAState]) {
+        model[UpdateFromHAState](full);
+    } else {
+        assignFields(model, full);
     }
 }
 
@@ -161,6 +260,14 @@ export class Registry<T> implements IRegistry<T> {
 
     @observable.shallow private accessor _registry: { [key: string]: T } = {};
     get entries(): DeepReadonly<typeof this._registry> { return this._registry as any; }
+    indexSource(): IndexSource<T> {
+        // Models here are eager and kept up to date; the observable object itself is the key collection
+        return {
+            keys: this._registry,
+            resolve: (id) => this._registry[id],
+            release: () => {},
+        };
+    }
 
     get(id: string) {
         return this.entries[id];
@@ -254,8 +361,9 @@ export class Registry<T> implements IRegistry<T> {
             this._registry[id] = entry = this.options.factory?.() ?? observable({}, {}, { deep: false }) as any;
         }
 
-        if (entry[UpdateFromHAState]) {
-            entry[UpdateFromHAState](record);
+        if (this.options.factory) {
+            // Model instance: never deep-sync (would delete model internals like `store`)
+            applyRecord(entry, record);
         } else {
             sync_to_observable(entry, record, {});
         }

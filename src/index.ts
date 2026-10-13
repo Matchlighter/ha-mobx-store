@@ -11,6 +11,7 @@ import { HAFloor } from "./model/floor";
 import { HALabel } from "./model/label";
 
 import { IndexSpec, ObservingIndexer } from "./indexer";
+import { LabelRegistryEntry, subscribeLabelRegistry } from "./label_registry";
 import { FrontendLinkedRegistry, IRegistry, Registry, RegistryConfig } from "./registry";
 import { EntityPattern, SearchParameter } from "./search";
 import { DeepReadonly } from "./util";
@@ -18,7 +19,7 @@ import { DeepReadonly } from "./util";
 const INDICES: IndexSpec<HAEntityConfig> = {
     domain: (e) => e.domain,
     area: (e) => e.area?.area_id,
-    label: (e) => e.labels.map(l => l.label_id),
+    label: (e) => [...e.label_ids || [], ...e.device?.label_ids || []],
     device: (e) => e.device_id,
 }
 
@@ -74,7 +75,7 @@ type InferRegistryType<T> = T extends RegistryTypes ? typeof REGISTRY_DEFS[T]['m
 
 const API_TO_WEB = {};
 const WEB_TO_API = {};
-for (let [k, v] of Object.entries(REGISTRY_DEFS)) {
+for (let [k, v] of Object.entries(REGISTRY_DEFS) as [string, RegistryDef<any>][]) {
     API_TO_WEB[v.api_resource ?? k] = v.frontend_resource ?? k + "s";
     WEB_TO_API[v.frontend_resource ?? k + "s"] = v.api_resource ?? k;
 }
@@ -92,9 +93,15 @@ export abstract class BaseHAMobXStore {
 
     enableEntityIndex() {
         if (!this.entityIndex) {
-            this.entityIndex = new ObservingIndexer(INDICES, this.get("entity"));
+            this.entityIndex = new ObservingIndexer(INDICES, this.registries.entityRegistry.indexSource());
         }
         return this.entityIndex;
+    }
+
+    /** Releases subscriptions and indices held by this store. */
+    dispose() {
+        this.entityIndex?.dispose();
+        this.entityIndex = undefined;
     }
 
     searchEntities(criteria: SearchParameter) {
@@ -104,20 +111,24 @@ export abstract class BaseHAMobXStore {
 
     get<T extends RegistryTypes>(type: T): Record<string, InferRegistryType<T>>
     get<T extends RegistryTypes>(type: T, id: string): InferRegistryType<T>
-    get(type: string, id?: string) {
-        if (id === undefined) {
+    get(type: string, ...args: [id?: string]) {
+        // Dispatch on arity: `get(type, undefined)` (e.g. a model with no area_id) is a missing lookup, not "all"
+        if (args.length === 0) {
             // @ts-ignore
             return this.registries[type + "Registry"].entries;
-        } else {
-            // @ts-ignore
-            return this.registries[type + "Registry"].get(id);
         }
+        const [id] = args;
+        if (id == null) return undefined;
+        // @ts-ignore
+        return this.registries[type + "Registry"].get(id);
     }
 
-    protected buildRegistries<T>(f: (def: RegistryDef<any>, key: string) => T) {
+    protected buildRegistries<T>(f: (def: RegistryDef<any>, key: string, options: RegistryConfig<any>) => T) {
         return Object.fromEntries(Object.entries(REGISTRY_DEFS).map(([key, def]: [string, RegistryDef<any>]) => {
-            def.options.factory ||= () => new def.model(this);
-            const registry = f(def, key);
+            // Per-store copy: REGISTRY_DEFS is module state shared by every store instance
+            const options: RegistryConfig<any> = { ...def.options };
+            options.factory ||= () => new def.model(this);
+            const registry = f(def, key, options);
             return [key + "Registry", registry];
         })) as Record<string, T>;
     }
@@ -136,7 +147,7 @@ export class HAWebMobXStore extends BaseHAMobXStore {
     constructor(hass?: HomeAssistant) {
         super();
 
-        this._registries = this.buildRegistries((def, key) => new FrontendLinkedRegistry(def.frontend_resource ?? key + "s", def.options));
+        this._registries = this.buildRegistries((def, key, options) => new FrontendLinkedRegistry(def.frontend_resource ?? key + "s", options));
 
         if (hass) this.hass = hass;
     }
@@ -154,10 +165,55 @@ export class HAWebMobXStore extends BaseHAMobXStore {
         this._hass = hass;
         runInAction(() => {
             this.haConfigStore = hass.config;
-            for (let r of Object.values(this._registries)) {
+            for (let [key, r] of Object.entries(this._registries)) {
+                if (key === "labelRegistry") continue;
                 r.updateHassObject(hass);
             }
         });
+        this.syncLabelSource(hass);
+    }
+
+    // HA frontend `hass` has no `labels`; the label registry then comes over the websocket.
+    // A `hass.labels` (e.g. test mocks) takes precedence.
+    private _labelConnection?: Connection;
+    private _unsubLabels?: () => void;
+    private _wsLabels?: Record<string, LabelRegistryEntry>;
+
+    private syncLabelSource(hass: any) {
+        const labelRegistry = this._registries.labelRegistry;
+        if ("labels" in hass) {
+            this.setLabelConnection(undefined);
+            labelRegistry.updateHassObject(hass);
+            return;
+        }
+
+        this.setLabelConnection(hass.connection);
+        // Mark initialized (possibly empty) until labels arrive
+        if (!labelRegistry.isInitialized) labelRegistry.updateData(this._wsLabels);
+    }
+
+    private setLabelConnection(conn: Connection | undefined) {
+        if (conn === this._labelConnection) return;
+        this._unsubLabels?.();
+        this._unsubLabels = undefined;
+        this._wsLabels = undefined;
+        this._labelConnection = conn;
+        if (!conn) return;
+
+        // Labels are optional: a partial/stub connection (tests, minimal card mounts) must not break `set hass`
+        try {
+            this._unsubLabels = subscribeLabelRegistry(conn, (labels) => {
+                this._wsLabels = Object.fromEntries(labels.map((l) => [l.label_id, l]));
+                this._registries.labelRegistry.updateData(this._wsLabels);
+            });
+        } catch (err) {
+            console.warn("ha-mobx-store: cannot subscribe to label registry; labels unavailable", err);
+        }
+    }
+
+    dispose() {
+        this.setLabelConnection(undefined);
+        super.dispose();
     }
 
     createProxyHass(): FrontendHassProxy {
@@ -189,7 +245,7 @@ export class HAMobXStore extends BaseHAMobXStore {
 
         this._ha_api = connection;
 
-        this._registries = this.buildRegistries((def, key) => new Registry(def.api_resource ?? key, def.options));
+        this._registries = this.buildRegistries((def, key, options) => new Registry(def.api_resource ?? key, options));
 
         this.connect();
     }
