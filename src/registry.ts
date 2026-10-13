@@ -1,5 +1,5 @@
 import { Connection, HassEvent } from "home-assistant-js-websocket";
-import { action, observable, runInAction, createAtom, _isComputingDerivation, type ObservableMap } from "mobx";
+import { action, observable, runInAction, createAtom, _isComputingDerivation, type ObservableSet } from "mobx";
 import type { IAtom } from "mobx/dist/internal";
 
 import { throttle } from "@matchlighter/common_library/limit";
@@ -29,12 +29,26 @@ export interface RegistryConfig<T> {
 export interface IRegistry<T> {
     isInitialized: boolean;
     entries: DeepReadonly<{ [key: string]: T }>;
-    /**
-     * A MobX-observable collection of live entries, suitable for `observe()` (O(1) add/remove notifications).
-     * Used by `ObservingIndexer`.
-     */
-    readonly observableEntries: Record<string, T> | ObservableMap<string, T>;
     get(id: string): DeepReadonly<T>;
+    /**
+     * Opens an `IndexSource` for `ObservingIndexer`. Call `release()` on the returned source when done
+     * so the registry can drop any bookkeeping it keeps only for indexing.
+     */
+    indexSource(): IndexSource<T>;
+}
+
+/**
+ * What `ObservingIndexer` needs from a collection:
+ * - `keys`: an `observe()`-able MobX collection whose keys (object/map) or values (set) are the item ids,
+ *   so adds/removes are delivered in O(1);
+ * - `resolve(id)`: returns the live item; it is read inside the indexer's per-item reactions, so it must be
+ *   MobX-tracked (that observation is what keeps lazily-materialised models alive and updated);
+ * - `release()`: called when the indexer is disposed.
+ */
+export interface IndexSource<T> {
+    keys: object;
+    resolve(id: string): T;
+    release(): void;
 }
 
 const eqSet = (xs, ys) =>
@@ -45,9 +59,9 @@ export class FrontendLinkedRegistry<T> implements IRegistry<T> {
     private collectionAtom: IAtom = createAtom(`RegistryCollection<${this._hass_key}>`);
     private entryObjects = new Map<string, T>();
     private entryAtoms = new Map<string, IAtom>();
-    /** Ids whose models are held by `observableEntries` (kept live even when not observed). */
-    private pinned = new Set<string>();
-    private _observableEntries?: ObservableMap<string, T>;
+    /** Ids currently in the registry; only maintained while an index holds a source (see `indexSource`). */
+    private keySet?: ObservableSet<string>;
+    private keySetUsers = 0;
 
     constructor(readonly _hass_key: string, readonly options: {
         factory?: RegistryConfig<T>['factory'],
@@ -98,44 +112,43 @@ export class FrontendLinkedRegistry<T> implements IRegistry<T> {
             }
         }
 
-        this.syncObservableEntries(data, lastdata);
+        this.syncKeySet(keyset, lastdata);
     }
 
-    /** Applies key adds/removes to `observableEntries` (if it has been requested). */
-    private syncObservableEntries(data: Record<string, any>, lastdata: Record<string, any> | undefined) {
-        const map = this._observableEntries;
-        if (!map) return;
+    /** Applies key adds/removes to `keySet` (no-op unless an index is open). */
+    private syncKeySet(keyset: Set<string>, lastdata: Record<string, any> | undefined) {
+        const keys = this.keySet;
+        if (!keys) return;
 
-        for (const key of Object.keys(data)) {
-            if (!lastdata || !(key in lastdata)) map.set(key, this.pinEntry(key));
+        for (const key of keyset) {
+            if (!lastdata || !(key in lastdata)) keys.add(key);
         }
         for (const key of Object.keys(lastdata || {})) {
-            if (!(key in data)) {
-                map.delete(key);
-                this.pinned.delete(key);
-            }
+            if (!keyset.has(key)) keys.delete(key);
         }
     }
 
-    /** Ensures a live (kept-updated) model exists for `id` and returns it. */
-    private pinEntry(id: string): T {
-        this.pinned.add(id);
-        if (!this.entryAtoms.has(id)) {
-            this.entryAtoms.set(id, createAtom(`RegistryEntry<${id}>`));
-            this.entryObjects.set(id, this.makeEntry(this._lastdata?.[id]));
-        }
-        return this.entryObjects.get(id);
-    }
-
-    get observableEntries(): ObservableMap<string, T> {
-        if (!this._observableEntries) {
-            const map = observable.map<string, T>({}, { deep: false, name: `RegistryEntries<${this._hass_key}>` });
+    indexSource(): IndexSource<T> {
+        if (!this.keySet) {
+            const keys = observable.set<string>([], { name: `RegistryKeys<${this._hass_key}>` });
             runInAction(() => {
-                for (const id of Object.keys(this._lastdata || {})) map.set(id, this.pinEntry(id));
+                for (const id of Object.keys(this._lastdata || {})) keys.add(id);
             });
-            this._observableEntries = map;
+            this.keySet = keys;
         }
-        return this._observableEntries;
+        this.keySetUsers++;
+
+        let released = false;
+        return {
+            keys: this.keySet,
+            // Read inside the indexer's reactions: observing the entry atom keeps the model cached and updated
+            resolve: (id) => this.get(id) as T,
+            release: () => {
+                if (released) return;
+                released = true;
+                if (--this.keySetUsers === 0) this.keySet = undefined;
+            },
+        };
     }
 
     private makeEntry(value: any): T {
@@ -158,7 +171,6 @@ export class FrontendLinkedRegistry<T> implements IRegistry<T> {
 
             if (!atom) {
                 atom = createAtom(`RegistryEntry<${id}>`, undefined, () => {
-                    if (this.pinned.has(id)) return;
                     this.entryAtoms.delete(id);
                     this.entryObjects.delete(id);
                 });
@@ -248,7 +260,14 @@ export class Registry<T> implements IRegistry<T> {
 
     @observable.shallow private accessor _registry: { [key: string]: T } = {};
     get entries(): DeepReadonly<typeof this._registry> { return this._registry as any; }
-    get observableEntries() { return this._registry; }
+    indexSource(): IndexSource<T> {
+        // Models here are eager and kept up to date; the observable object itself is the key collection
+        return {
+            keys: this._registry,
+            resolve: (id) => this._registry[id],
+            release: () => {},
+        };
+    }
 
     get(id: string) {
         return this.entries[id];

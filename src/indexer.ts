@@ -1,4 +1,6 @@
-import { isObservableMap, observe, reaction, type ObservableMap } from "mobx";
+import { comparer, isObservableMap, isObservableSet, observe, reaction } from "mobx";
+
+import type { IndexSource } from "./registry";
 
 export type Index<T> = Map<any, Set<T>>;
 export type IndexSpec<T> = Record<string, (thing: T) => any>;
@@ -11,42 +13,57 @@ function parrEach<T>(arr: T | T[], fn: (item: T) => void) {
     }
 }
 
+interface IndexedValue<T> {
+    item: T | undefined;
+    value: any;
+}
+
+interface TrackedItem<T> {
+    disposers: (() => void)[];
+    /** Last value written per index, so removal never needs to re-resolve the item */
+    last: Map<string, IndexedValue<T>>;
+}
+
 export class ObservingIndexer<T> {
     /**
-     * `coll` must be a MobX-observable object or map (e.g. a registry's `observableEntries`).
-     * Adds/removes are applied via `observe()`, so each change costs O(1) regardless of collection size.
+     * Ids are followed via `observe(source.keys)`, so each add/remove costs O(1) regardless of collection size.
+     * Items are read through `source.resolve(id)` inside per-item reactions; that observation is what keeps
+     * lazily-materialised registry models alive and updated for as long as they are indexed.
      */
-    constructor(private _index_defs: IndexSpec<T>, coll: Record<string, T> | ObservableMap<string, T>) {
+    constructor(private _index_defs: IndexSpec<T>, private _source: IndexSource<T>) {
         for (let indexName of Object.keys(this._index_defs)) {
             this._indices[indexName] = new Map();
         }
 
+        const keys: any = _source.keys;
+
         // Start listening for future add/remove before bootstrapping
-        this._disposeObserver = observe(coll as any, (change: any) => {
+        this._disposeObserver = observe(keys, (change: any) => {
+            // Objects/maps report the key as `name`; sets report the id as the value itself
+            const id: string = isObservableSet(keys) ? (change.newValue ?? change.oldValue) : change.name;
             switch (change.type) {
                 case "add":
-                    this.trackEntity(change.name as string, change.newValue as T);
-                    break;
-                case "update":
-                    this.untrackEntity(change.name as string, change.oldValue as T);
-                    this.trackEntity(change.name as string, change.newValue as T);
+                    this.trackEntity(id);
                     break;
                 case "remove": // observable object
-                case "delete": // observable map
-                    this.untrackEntity(change.name as string, change.oldValue as T);
+                case "delete": // observable map / set
+                    this.untrackEntity(id);
                     break;
+                // "update" (object/map value replaced): the item reactions re-resolve it themselves
             }
         });
 
         // Bootstrap existing entities
-        const existing = isObservableMap(coll) ? coll.entries() : Object.entries(coll);
-        for (const [id, item] of existing) {
-            this.trackEntity(id, item);
+        const existing: Iterable<string> = isObservableSet(keys) ? keys.values()
+            : isObservableMap(keys) ? keys.keys()
+            : Object.keys(keys);
+        for (const id of existing) {
+            this.trackEntity(id);
         }
     }
 
     private _disposeObserver: () => void;
-    private _itemDisposers = new Map<string, (() => void)[]>();
+    private _items = new Map<string, TrackedItem<T>>();
 
     private _indices: Record<string, Index<T>> = {};
 
@@ -62,51 +79,58 @@ export class ObservingIndexer<T> {
         return index.get(key) ?? EMPTY_SET;
     }
 
-    private trackEntity(itemId: string, item: T) {
-        if (!item) return;
-        const disposers: (() => void)[] = [];
+    private trackEntity(itemId: string) {
+        if (this._items.has(itemId)) return;
+        const tracked: TrackedItem<T> = { disposers: [], last: new Map() };
+        this._items.set(itemId, tracked);
 
         for (let [indexName, indexFn] of Object.entries(this._index_defs)) {
             const index = this._indices[indexName];
 
-            disposers.push(reaction(
-                () => indexFn(item),
-                (newValue, oldValue) => {
-                    parrEach(oldValue, (v) => removeFromIndex(index, v, item));
-                    parrEach(newValue, (v) => addToIndex(index, v, item));
+            tracked.disposers.push(reaction(
+                (): IndexedValue<T> => {
+                    const item = this._source.resolve(itemId);
+                    return { item, value: item ? indexFn(item) : undefined };
                 },
-                { fireImmediately: true },
+                (next) => {
+                    const prev = tracked.last.get(indexName);
+                    if (prev?.item) parrEach(prev.value, (v) => removeFromIndex(index, v, prev.item));
+                    if (next.item) parrEach(next.value, (v) => addToIndex(index, v, next.item));
+                    tracked.last.set(indexName, next);
+                },
+                {
+                    fireImmediately: true,
+                    equals: (a, b) => a.item === b.item && comparer.structural(a.value, b.value),
+                },
             ));
         }
-
-        this._itemDisposers.set(itemId, disposers);
     }
 
-    private untrackEntity(itemId: string, item: T) {
-        if (!item) return;
-        // Dispose reactions first to prevent them from firing during cleanup
-        const disposers = this._itemDisposers.get(itemId);
-        if (disposers) {
-            for (const d of disposers) d();
-            this._itemDisposers.delete(itemId);
-        }
+    private untrackEntity(itemId: string) {
+        const tracked = this._items.get(itemId);
+        if (!tracked) return;
+        this._items.delete(itemId);
 
-        for (let [indexName, indexFn] of Object.entries(this._index_defs)) {
+        // Dispose reactions first to prevent them from firing during cleanup
+        for (const d of tracked.disposers) d();
+
+        for (const [indexName, last] of tracked.last) {
+            if (!last.item) continue;
             const index = this._indices[indexName];
-            const value = indexFn(item);
-            parrEach(value, (v) => removeFromIndex(index, v, item));
+            parrEach(last.value, (v) => removeFromIndex(index, v, last.item));
         }
     }
 
     dispose() {
         this._disposeObserver();
-        for (const disposers of this._itemDisposers.values()) {
-            for (const d of disposers) d();
+        for (const tracked of this._items.values()) {
+            for (const d of tracked.disposers) d();
         }
-        this._itemDisposers.clear();
+        this._items.clear();
         for (let index of Object.values(this._indices)) {
             index.clear();
         }
+        this._source.release();
     }
 }
 

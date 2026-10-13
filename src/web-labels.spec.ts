@@ -230,7 +230,7 @@ describe("HAWebMobXStore.enableEntityIndex", () => {
 describe("ObservingIndexer on a plain observable object (WS registry shape)", () => {
     it("tracks adds/removes via observe()", () => {
         const coll: any = mobxObservable({ a: { id: "a", kind: "x" } }, {}, { deep: false });
-        const index = new ObservingIndexer<any>({ kind: (t: any) => t.kind }, coll);
+        const index = new ObservingIndexer<any>({ kind: (t: any) => t.kind }, { keys: coll, resolve: (id) => coll[id], release: () => {} });
         const kinds = (k: string) => [...index.getItems("kind", k)].map((t: any) => t.id);
         expect(kinds("x")).toEqual(["a"]);
         mobxRunInAction(() => { coll.b = { id: "b", kind: "y" }; });
@@ -238,5 +238,44 @@ describe("ObservingIndexer on a plain observable object (WS registry shape)", ()
         mobxRunInAction(() => { delete coll.a; });
         expect(kinds("x")).toEqual([]);
         index.dispose();
+    });
+});
+
+describe("HAWebMobXStore index lifecycle", () => {
+    it("keeps no key set until the index is enabled, and releases it on dispose", async () => {
+        const conn = fakeConnection(LABELS);
+        const hass = realHass(conn);
+        const store = makeStore(hass);
+        await flush();
+        const reg: any = (store as any).registries.entityRegistry;
+
+        expect(reg.keySet).toBeUndefined();
+        store.hass = { ...hass, entities: { ...hass.entities, "switch.x": { entity_id: "switch.x", labels: [] } } };
+        expect(reg.keySet).toBeUndefined();
+
+        const index = store.enableEntityIndex();
+        expect([...reg.keySet].sort()).toEqual(["light.kitchen", "switch.x"]);
+        expect(index.getItems("domain", "switch").size).toBe(1);
+
+        store.dispose();
+        expect(reg.keySet).toBeUndefined();
+        // Models are no longer observed by the index, so the registry's lazy cache lets them go
+        expect(reg.entryAtoms.size).toBe(0);
+    });
+
+    it("re-indexes field changes on the same live model (identity kept)", async () => {
+        const conn = fakeConnection(LABELS);
+        const hass = realHass(conn);
+        const store = makeStore(hass);
+        await flush();
+        const index = store.enableEntityIndex();
+        const [before] = [...index.getItems("domain", "light")];
+
+        expect([...index.getItems("label", "wall")]).toEqual([before]);
+
+        store.hass = { ...hass, entities: { ...hass.entities, "light.kitchen": { ...hass.entities["light.kitchen"], labels: [] } } };
+        expect(index.getItems("label", "wall").size).toBe(0);
+        const [after] = [...index.getItems("domain", "light")];
+        expect(after).toBe(before);
     });
 });
