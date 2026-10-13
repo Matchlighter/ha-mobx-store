@@ -36,38 +36,6 @@ const eqSet = (xs, ys) =>
     xs.size === ys.size &&
     [...xs].every((x) => ys.has(x));
 
-/** Assigns `record` onto a model instance, skipping getter-only (computed) properties. */
-function assignFields(model: any, record: any) {
-    for (const [k, v] of Object.entries(record)) {
-        let descriptor: PropertyDescriptor | undefined;
-        let proto: any = model;
-        while (proto) {
-            descriptor = Object.getOwnPropertyDescriptor(proto, k);
-            if (descriptor) break;
-            proto = Object.getPrototypeOf(proto);
-        }
-        if (descriptor && descriptor.get && !descriptor.set) continue;
-        model[k] = v;
-    }
-}
-
-/**
- * Applies a raw HA record onto a model (via its `[UpdateFromHAState]` mapping when present).
- * Keys present in `previous` but missing from `record` are cleared.
- */
-function applyRecord(model: any, record: any, previous?: any) {
-    const full = { ...record };
-    for (const k of Object.keys(previous || {})) {
-        if (!(k in full)) full[k] = undefined;
-    }
-
-    if (model[UpdateFromHAState]) {
-        model[UpdateFromHAState](full);
-    } else {
-        assignFields(model, full);
-    }
-}
-
 export class FrontendLinkedRegistry<T> implements IRegistry<T> {
     private collectionAtom: IAtom = createAtom(`RegistryCollection<${this._hass_key}>`);
     private entryObjects = new Map<string, T>();
@@ -168,6 +136,38 @@ export class FrontendLinkedRegistry<T> implements IRegistry<T> {
                 return !!this.get(prop);
             },
         });
+    }
+}
+
+/** Assigns `record` onto a model instance, skipping getter-only (computed) properties. */
+function assignFields(model: any, record: any) {
+    for (const [k, v] of Object.entries(record)) {
+        let descriptor: PropertyDescriptor | undefined;
+        let proto: any = model;
+        while (proto) {
+            descriptor = Object.getOwnPropertyDescriptor(proto, k);
+            if (descriptor) break;
+            proto = Object.getPrototypeOf(proto);
+        }
+        if (descriptor && descriptor.get && !descriptor.set) continue;
+        model[k] = v;
+    }
+}
+
+/**
+ * Applies a raw HA record onto a model (via its `[UpdateFromHAState]` mapping when present).
+ * Keys present in `previous` but missing from `record` are cleared.
+ */
+function applyRecord(model: any, record: any, previous?: any) {
+    const full = { ...record };
+    for (const k of Object.keys(previous || {})) {
+        if (!(k in full)) full[k] = undefined;
+    }
+
+    if (model[UpdateFromHAState]) {
+        model[UpdateFromHAState](full);
+    } else {
+        assignFields(model, full);
     }
 }
 
