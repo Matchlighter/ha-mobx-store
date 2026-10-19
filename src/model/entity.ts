@@ -1,6 +1,6 @@
 
 import type { Context, HassEntity, HassEntityAttributeBase } from "home-assistant-js-websocket";
-import { computed, observable } from "mobx";
+import { computed, observable, toJS } from "mobx";
 
 import { sync_to_observable } from "@matchlighter/common_library/sync_observable";
 
@@ -28,6 +28,19 @@ export class HAEntity implements HassEntity {
 
     @computed get config() {
         return this.store.get("entity", this.entity_id);
+    }
+
+    /**
+     * Inspect (eg. `console.log`) as the HassEntity this mirrors. By default the output is the back-reference to the whole store, and
+     * omits `state`/`attributes` (they live in private accessor storage).
+     */
+    [Symbol.for("nodejs.util.inspect.custom")](depth: number, options: any, inspect: (v: any, o: any) => string) {
+        const name = options.stylize(this.constructor.name, 'special');
+        if (depth < 0) return `[${name} ${this.entity_id}]`;
+
+        const { entity_id, state, last_changed, last_updated, context } = this;
+        const plain = { entity_id, state, attributes: toJS(this.attributes), last_changed, last_updated, context };
+        return `${name} ${inspect(plain, { ...options, depth })}`;
     }
 
     [UpdateFromHAState](new_state: any) {
