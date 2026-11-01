@@ -6,7 +6,7 @@ import { throttle } from "@matchlighter/common_library/limit";
 import { sync_to_observable } from "@matchlighter/common_library/sync_observable";
 
 import { UpdateFromHAState } from "./model";
-import { DeepReadonly } from "./util";
+import { DeepReadonly, backgroundSync } from "./util";
 
 export interface RegistryConfig<T> {
     id_key?: string;
@@ -278,11 +278,16 @@ export class Registry<T> implements IRegistry<T> {
     async connect(ha: Connection) {
         this.connection = ha;
 
-        ha.addEventListener("ready", () => this.fullSync());
-        ha.subscribeEvents((x) => this.handleUpddateEvent(x as any), this.options.event);
+        const sync = () => backgroundSync(ha, `${this.registry_key} sync`, () => this.fullSync());
+
+        ha.addEventListener("ready", sync);
+        backgroundSync(ha, `${this.registry_key} subscription`, () => ha.subscribeEvents(
+            (x) => backgroundSync(ha, `${this.registry_key} update`, () => this.handleUpddateEvent(x as any)),
+            this.options.event,
+        ));
 
         if (ha.connected) {
-            await this.fullSync();
+            await sync();
         }
     }
 

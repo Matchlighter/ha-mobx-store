@@ -14,7 +14,7 @@ import { IndexSpec, ObservingIndexer } from "./indexer";
 import { LabelRegistryEntry, subscribeLabelRegistry } from "./label_registry";
 import { FrontendLinkedRegistry, IRegistry, Registry, RegistryConfig } from "./registry";
 import { EntityPattern, SearchParameter } from "./search";
-import { DeepReadonly } from "./util";
+import { DeepReadonly, backgroundSync } from "./util";
 
 const INDICES: IndexSpec<HAEntityConfig> = {
     domain: (e) => e.domain,
@@ -262,16 +262,18 @@ export class HAMobXStore extends BaseHAMobXStore {
     private _ha_api: Connection;
 
     private connect() {
-        this._ha_api.addEventListener("ready", () => this.syncConfigNow());
+        const syncConfig = () => backgroundSync(this._ha_api, "config sync", () => this.syncConfigNow());
 
-        this._ha_api.subscribeEvents(this.syncConfigNow, "core_config_updated");
+        this._ha_api.addEventListener("ready", syncConfig);
+
+        backgroundSync(this._ha_api, "core_config_updated subscription", () => this._ha_api.subscribeEvents(syncConfig, "core_config_updated"));
 
         for (let r of Object.values(this._registries)) {
             r.connect(this._ha_api);
         }
 
         if (this._ha_api.connected) {
-            this.syncConfigNow();
+            syncConfig();
         }
     }
 
