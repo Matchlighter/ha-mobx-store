@@ -30,6 +30,8 @@ export interface IRegistry<T> {
     isInitialized: boolean;
     entries: DeepReadonly<{ [key: string]: T }>;
     get(id: string): DeepReadonly<T>;
+    /** The id of an entry object this registry made (see `RegistryConfig.factory`), or `undefined` if it didn't make it */
+    idOf(entry: unknown): string | undefined;
     /**
      * Opens an `IndexSource` for `ObservingIndexer`. Call `release()` on the returned source when done
      * so the registry can drop any bookkeeping it keeps only for indexing.
@@ -58,6 +60,8 @@ const eqSet = (xs, ys) =>
 export class FrontendLinkedRegistry<T> implements IRegistry<T> {
     private collectionAtom: IAtom = createAtom(`RegistryCollection<${this._hass_key}>`);
     private entryObjects = new Map<string, T>();
+    /** Id of each entry object made by `factory` */
+    private entryIds = new WeakMap<object, string>();
     private entryAtoms = new Map<string, IAtom>();
     /** Ids currently in the registry; only maintained while an index holds a source (see `indexSource`). */
     private keySet?: ObservableSet<string>;
@@ -106,7 +110,7 @@ export class FrontendLinkedRegistry<T> implements IRegistry<T> {
                     applyRecord(current, data[key], lastdata[key]);
                 } else {
                     // Entry appeared or disappeared
-                    this.entryObjects.set(key, this.makeEntry(data[key]));
+                    this.entryObjects.set(key, this.makeEntry(key, data[key]));
                     atom.reportChanged();
                 }
             }
@@ -151,11 +155,16 @@ export class FrontendLinkedRegistry<T> implements IRegistry<T> {
         };
     }
 
-    private makeEntry(value: any): T {
+    idOf(entry: unknown): string | undefined {
+        return typeof entry == "object" && entry ? this.entryIds.get(entry) : undefined;
+    }
+
+    private makeEntry(id: string, value: any): T {
         if (!value) return null;
 
         if (this.options.factory) {
             const constructed = this.options.factory();
+            this.entryIds.set(constructed as object, id);
             applyRecord(constructed, value);
             return constructed;
         } else {
@@ -176,13 +185,13 @@ export class FrontendLinkedRegistry<T> implements IRegistry<T> {
                 });
 
                 this.entryAtoms.set(id, atom);
-                this.entryObjects.set(id, this.makeEntry(entry));
+                this.entryObjects.set(id, this.makeEntry(id, entry));
             }
 
             atom.reportObserved();
             return this.entryObjects.get(id) as any;
         } else {
-            return this.makeEntry(entry) as any;
+            return this.makeEntry(id, entry) as any;
         }
     }
 
@@ -312,7 +321,7 @@ export class Registry<T> implements IRegistry<T> {
 
                 for (let [k, v] of Object.entries(data)) {
                     if (!this._registry[k]) {
-                        this._registry[k] = this.options.factory();
+                        this._registry[k] = this.makeEntry(k);
                     }
                     this.updateEntry(k, v);
                 }
@@ -363,7 +372,7 @@ export class Registry<T> implements IRegistry<T> {
         let entry = this._registry[id];
 
         if (!entry) {
-            this._registry[id] = entry = this.options.factory?.() ?? observable({}, {}, { deep: false }) as any;
+            this._registry[id] = entry = this.options.factory ? this.makeEntry(id) : observable({}, {}, { deep: false }) as any;
         }
 
         if (this.options.factory) {
@@ -372,6 +381,19 @@ export class Registry<T> implements IRegistry<T> {
         } else {
             sync_to_observable(entry, record, {});
         }
+    }
+
+    /** Id of each entry object made by `factory` */
+    private entryIds = new WeakMap<object, string>();
+
+    private makeEntry(id: string): T {
+        const entry = this.options.factory();
+        this.entryIds.set(entry as object, id);
+        return entry;
+    }
+
+    idOf(entry: unknown): string | undefined {
+        return typeof entry == "object" && entry ? this.entryIds.get(entry) : undefined;
     }
 
     protected getId(record: any) {

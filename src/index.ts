@@ -123,6 +123,18 @@ export abstract class BaseHAMobXStore {
         return this.registries[type + "Registry"].get(id);
     }
 
+    /**
+     * The registry type and id of a model object from this store (eg an `HAEntity` from `get("state", ...)`), so it can be
+     * looked up again with `get(type, id)`. `undefined` for anything else, including models of another store.
+     */
+    identify(obj: unknown): { type: RegistryTypes, id: string } | undefined {
+        for (const type of Object.keys(REGISTRY_DEFS) as RegistryTypes[]) {
+            const id = this.registries[`${type}Registry`].idOf(obj);
+            if (id !== undefined) return { type, id };
+        }
+        return undefined;
+    }
+
     protected buildRegistries<T>(f: (def: RegistryDef<any>, key: string, options: RegistryConfig<any>) => T) {
         return Object.fromEntries(Object.entries(REGISTRY_DEFS).map(([key, def]: [string, RegistryDef<any>]) => {
             // Per-store copy: REGISTRY_DEFS is module state shared by every store instance

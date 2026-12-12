@@ -196,3 +196,41 @@ describe("Registry (websocket)", () => {
         expect(floor.areas.map((a) => a.name)).toEqual(["Kitchen"]);
     });
 });
+
+describe("identify", () => {
+    it("gives the type and id of models from a websocket store, which get() resolves back", async () => {
+        const data = { floor: [{ floor_id: "ground", name: "Ground" }], device: [{ id: "dev1", name: "Bulb" }] };
+        const store = new HAMobXStore({
+            connected: true,
+            addEventListener() { },
+            subscribeEvents: async () => () => { },
+            sendMessagePromise: async ({ type }: { type: string }) => {
+                if (type === "get_config") return {};
+                if (type === "get_states") return [{ entity_id: "light.kitchen", state: "on", attributes: {} }];
+                return (data as any)[/^config\/(\w+)_registry\/list$/.exec(type)![1]] ?? [];
+            },
+        } as any);
+        await new Promise((r) => setTimeout(r, 0));
+
+        for (const [type, id] of [["floor", "ground"], ["device", "dev1"], ["state", "light.kitchen"]] as const) {
+            const model = store.get(type, id);
+            expect(store.identify(model)).toEqual({ type, id });
+            expect(store.get(type, store.identify(model)!.id)).toBe(model);
+        }
+    });
+
+    it("works for frontend-store models, observed or not", () => {
+        const { store, watch } = tracked();
+        expect(store.identify(store.get("entity", "light.kitchen"))).toEqual({ type: "entity", id: "light.kitchen" });
+        const seen = watch(() => store.get("area", "kitchen"));
+        expect(store.identify(seen[0])).toEqual({ type: "area", id: "kitchen" });
+    });
+
+    it("is undefined for other values and for another store's models", () => {
+        const a = tracked();
+        const b = tracked();
+        expect(a.store.identify({ entity_id: "light.kitchen" })).toBeUndefined();
+        expect(a.store.identify("light.kitchen")).toBeUndefined();
+        expect(a.store.identify(b.store.get("device", "dev1"))).toBeUndefined();
+    });
+});
