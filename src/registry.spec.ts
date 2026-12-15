@@ -152,6 +152,44 @@ describe("HAEntityConfig.area", () => {
     });
 });
 
+describe("child devices", () => {
+    // HA child devices (`parent_device_id`) without an area of their own inherit their parent's; labels are not inherited.
+    function childHass(child: Record<string, any> = {}) {
+        const hass = frontendHass();
+        return {
+            ...hass,
+            entities: { ...hass.entities, "fan.kitchen": { entity_id: "fan.kitchen", device_id: "child1", labels: [] } },
+            devices: { ...hass.devices, child1: { id: "child1", name: "Fan", area_id: null, parent_device_id: "dev1", labels: [], ...child } },
+        };
+    }
+
+    it("inherit the parent's area when they have none", () => {
+        const { proxy, store } = tracked(childHass());
+        expect(proxy.devices["child1"].area?.area_id).toBe("kitchen");
+        expect(proxy.entities["fan.kitchen"].area?.area_id).toBe("kitchen");
+        expect(proxy.areas["kitchen"].devices.map((d) => d.id).sort()).toEqual(["child1", "dev1"]);
+        expect([...store.enableEntityIndex().getItems("area", "kitchen")].map((e) => e.entity_id).sort()).toEqual(["fan.kitchen", "light.kitchen"]);
+    });
+
+    it("keep an area of their own", () => {
+        const { proxy } = tracked(childHass({ area_id: "den" }));
+        expect(proxy.entities["fan.kitchen"].area?.area_id).toBe("den");
+        expect(proxy.areas["kitchen"].devices.map((d) => d.id)).toEqual(["dev1"]);
+    });
+
+    it("follow the parent's area changes", () => {
+        const { store, proxy, watch, hass } = tracked(childHass());
+        const seen = watch(() => proxy.entities["fan.kitchen"]?.area?.area_id);
+        store.hass = updated(hass, "devices", "dev1", { area_id: "den" });
+        expect(seen).toEqual(["kitchen", "den"]);
+    });
+
+    it("do not inherit the parent's labels", () => {
+        const { proxy } = tracked(childHass());
+        expect(proxy.entities["fan.kitchen"].labels).toEqual([]);
+    });
+});
+
 describe("multiple store instances", () => {
     it("link models to their own store", () => {
         tracked(frontendHass());

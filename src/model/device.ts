@@ -7,9 +7,12 @@ export class HADevice {
 
     id: string;
 
-    // Area
+    // Area: HA child devices (`parent_device_id`) without an area of their own inherit their parent's (labels don't).
     @observable accessor area_id: string;
-    @computed get area() { return this.store.get("area", this.area_id); }
+    @computed get area() { return this.store.get("area", this.area_id) ?? this.parent_device?.area; }
+
+    @observable accessor parent_device_id: string | null;
+    @computed get parent_device() { return this.store.get("device", this.parent_device_id); }
 
     // Labels
     @observable accessor label_ids: string[];

@@ -21,7 +21,7 @@ export class HAArea {
 
     @computed get devices() {
         // TODO Index Devices by area_id to avoid full scan here
-        return Object.values(this.store.get("device")).filter(d => d.area_id === this.area_id);
+        return Object.values(this.store.get("device")).filter(d => d.area?.area_id === this.area_id);
     }
 
     @computed get entities() {
