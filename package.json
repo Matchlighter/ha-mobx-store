@@ -33,7 +33,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git@git.matchlighter.net:matchlighter/ha-mobx-store.git"
+    "url": "git+https://github.com/Matchlighter/ha-mobx-store.git"
   },
   "scripts": {
     "test": "jest",

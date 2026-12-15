@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+    # Version-bump-only commits are tested by release.yml instead.
+    paths-ignore: [package.json]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: yarn
+      - run: yarn install --frozen-lockfile
+      - run: yarn test
+      - run: yarn build

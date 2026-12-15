@@ -1,0 +1,64 @@
+# Publishes to npm via Trusted Publishing (OIDC, no token) and tags v<version>
+# whenever package.json changes on master and its version isn't on npm yet.
+name: Release
+
+on:
+  push:
+    branches: [master]
+    paths: [package.json]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push tag
+      id-token: write # npm Trusted Publishing
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24 # bundles npm >= 11.5.1, required for Trusted Publishing
+          cache: yarn
+      - run: yarn install --frozen-lockfile
+
+      - id: pkg
+        run: |
+          name=$(node -p 'require("./package.json").name')
+          version=$(node -p 'require("./package.json").version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ -n "$(npm view "$name@$version" version 2>/dev/null)" ]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # prepublishOnly builds. Prereleases (x.y.z-foo) go to the "next" dist-tag.
+      - if: steps.pkg.outputs.published != 'true'
+        env:
+          VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          case "$VERSION" in
+            *-*) npm publish --tag next ;;
+            *) npm publish ;;
+          esac
+
+      - env:
+          TAG: v${{ steps.pkg.outputs.version }}
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            echo "$TAG already exists"
+          else
+            git tag "$TAG"
+            git push origin "$TAG"
+          fi
