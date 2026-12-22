@@ -53,6 +53,9 @@ export interface IndexSource<T> {
     release(): void;
 }
 
+/** Error code of HA's websocket API for a record that doesn't exist */
+const ERR_NOT_FOUND = "not_found";
+
 const eqSet = (xs, ys) =>
     xs.size === ys.size &&
     [...xs].every((x) => ys.has(x));
@@ -341,29 +344,46 @@ export class Registry<T> implements IRegistry<T> {
     protected async handleUpddateEvent(evt: HassEvent) {
         if (this.options.event_type == 'state') {
             const { entity_id, new_state } = evt.data;
-            if (this.checkIgnored(entity_id, evt)) {
+            // HA sends `new_state: null` when the entity is removed
+            if (!new_state) {
+                this.deleteEntry(entity_id);
+            } else if (this.checkIgnored(entity_id, evt)) {
                 this.updateEntry(entity_id, new_state);
             }
         } else {
             const id = this.getId(evt.data);
 
-            if (evt.data.action == 'delete') {
-                runInAction(() => {
-                    delete this._registry[id];
-                });
+            if (evt.data.action == 'remove') {
+                this.deleteEntry(id);
+            } else if (this.options.event_type == 'refresh') {
+                await this.throttled_full_sync();
             } else {
-                if (this.options.event_type == 'refresh') {
-                    await this.throttled_full_sync();
-                } else {
-                    const record = await this.connection.sendMessagePromise({
-                        type: this.options.get_method,
-                        [this.options.id_key || `${this.registry_key}_id`]: id,
-                    });
-                    if (this.checkIgnored(id, record)) {
+                const record = await this.fetchRecord(id);
+                runInAction(() => {
+                    // Renamed: the record now lives under its new id only
+                    const old_id = evt.data[`old_${this.registry_key}_id`];
+                    if (old_id && old_id !== id) this.deleteEntry(old_id);
+
+                    if (!record) {
+                        this.deleteEntry(id);
+                    } else if (this.checkIgnored(id, record)) {
                         this.updateEntry(id, record);
                     }
-                }
+                });
             }
+        }
+    }
+
+    /** The current record from HA; `undefined` if it doesn't exist (anymore) */
+    private async fetchRecord(id: string): Promise<any> {
+        try {
+            return await this.connection.sendMessagePromise({
+                type: this.options.get_method,
+                [this.options.id_key || `${this.registry_key}_id`]: id,
+            });
+        } catch (err: any) {
+            if (err?.code === ERR_NOT_FOUND) return undefined;
+            throw err;
         }
     }
 

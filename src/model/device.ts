@@ -1,4 +1,5 @@
 import type { HAMobXStore } from "../";
+import type { HAArea } from "./area";
 import { UpdateFromHAState } from ".";
 import { computed, observable } from "mobx";
 
@@ -9,7 +10,8 @@ export class HADevice {
 
     // Area: HA child devices (`parent_device_id`) without an area of their own inherit their parent's (labels don't).
     @observable accessor area_id: string;
-    @computed get area() { return this.store.get("area", this.area_id) ?? this.parent_device?.area; }
+    // Annotated: inferring through the parent's `area` is circular and gives `any`
+    @computed get area(): HAArea { return this.store.get("area", this.area_id) ?? this.parent_device?.area; }
 
     @observable accessor parent_device_id: string | null;
     @computed get parent_device() { return this.store.get("device", this.parent_device_id); }

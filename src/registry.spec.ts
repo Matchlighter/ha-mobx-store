@@ -235,6 +235,74 @@ describe("Registry (websocket)", () => {
     });
 });
 
+describe("Registry (websocket) update events", () => {
+    async function connect(getEntity: (id: string) => Promise<any>) {
+        const handlers: Record<string, (evt: any) => Promise<void>> = {};
+        const store = new HAMobXStore({
+            connected: true,
+            addEventListener() { },
+            subscribeEvents: async (cb: any, event: string) => { handlers[event] = cb; return () => { }; },
+            sendMessagePromise: async ({ type, entity_id }: { type: string, entity_id?: string }) => {
+                if (type === "get_config") return {};
+                if (type === "get_states") return [{ entity_id: "light.kitchen", state: "on", attributes: {} }];
+                if (type === "config/entity_registry/list") return [{ entity_id: "light.kitchen", labels: [] }];
+                if (type === "config/entity_registry/get") return getEntity(entity_id!);
+                return [];
+            },
+        } as any);
+        await new Promise((r) => setTimeout(r, 0));
+        const emit = (event: string, data: any) => handlers[event]({ data });
+        return { store, emit };
+    }
+
+    let warn: jest.SpyInstance;
+    beforeEach(() => { warn = jest.spyOn(console, "warn").mockImplementation(() => { }); });
+    afterEach(() => { warn.mockRestore(); });
+
+    it("drops the state of an entity HA removed (`new_state: null`)", async () => {
+        const { store, emit } = await connect(async () => ({}));
+        expect(store.get("state", "light.kitchen").state).toBe("on");
+        await emit("state_changed", { entity_id: "light.kitchen", old_state: {}, new_state: null });
+        expect(store.get("state", "light.kitchen")).toBeUndefined();
+        await emit("state_changed", { entity_id: "light.unknown", old_state: {}, new_state: null });
+        expect(Object.keys(store.get("state"))).toEqual([]);
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("drops an entity removed before its update could be fetched", async () => {
+        const { store, emit } = await connect(() => Promise.reject({ code: "not_found", message: "Entity not found" }));
+        await emit("entity_registry_updated", { action: "update", entity_id: "light.kitchen" });
+        expect(store.get("entity", "light.kitchen")).toBeUndefined();
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("drops a removed entity without fetching it", async () => {
+        const get = jest.fn();
+        const { store, emit } = await connect(get);
+        await emit("entity_registry_updated", { action: "remove", entity_id: "light.kitchen" });
+        expect(store.get("entity", "light.kitchen")).toBeUndefined();
+        expect(get).not.toHaveBeenCalled();
+    });
+
+    it("moves a renamed entity to its new id, in one step", async () => {
+        const { store, emit } = await connect(async (entity_id) => ({ entity_id, labels: [] }));
+        const seen: string[] = [];
+        const dispose = autorun(() => { seen.push(Object.keys(store.get("entity")).join()); });
+        await emit("entity_registry_updated", { action: "update", entity_id: "light.new", old_entity_id: "light.kitchen", changes: {} });
+        dispose();
+        expect(seen).toEqual(["light.kitchen", "light.new"]);
+        expect(store.get("entity", "light.new").entity_id).toBe("light.new");
+    });
+
+    it("still warns about any other fetch failure, keeping the entity", async () => {
+        const err = { code: "unknown_error", message: "boom" };
+        const { store, emit } = await connect(() => Promise.reject(err));
+        await emit("entity_registry_updated", { action: "update", entity_id: "light.kitchen" });
+        expect(store.get("entity", "light.kitchen")).toBeDefined();
+        expect(warn).toHaveBeenCalledWith("ha-mobx-store: entity update failed", err);
+    });
+});
+
 describe("identify", () => {
     it("gives the type and id of models from a websocket store, which get() resolves back", async () => {
         const data = { floor: [{ floor_id: "ground", name: "Ground" }], device: [{ id: "dev1", name: "Bulb" }] };
