@@ -247,6 +247,7 @@ describe("Registry (websocket) update events", () => {
                 if (type === "get_states") return [{ entity_id: "light.kitchen", state: "on", attributes: {} }];
                 if (type === "config/entity_registry/list") return [{ entity_id: "light.kitchen", labels: [] }];
                 if (type === "config/entity_registry/get") return getEntity(entity_id!);
+                if (type === "config/device_registry/list") return [{ id: "dev1", labels: [] }];
                 return [];
             },
         } as any);
@@ -292,6 +293,26 @@ describe("Registry (websocket) update events", () => {
         dispose();
         expect(seen).toEqual(["light.kitchen", "light.new"]);
         expect(store.get("entity", "light.new").entity_id).toBe("light.new");
+    });
+
+    it("updates an observed `device.entities` when an entity is renamed, gets a new original name or changes device", async () => {
+        let record: any = {};
+        const { store, emit } = await connect(async (entity_id) => ({ entity_id, labels: [], ...record }));
+        const update = async (patch: any, data: any = {}) => {
+            record = { ...record, ...patch };
+            await emit("entity_registry_updated", { action: "update", entity_id: "light.new", changes: {}, ...data });
+        };
+        const seen: string[] = [];
+        const dispose = autorun(() => {
+            seen.push([...store.get("device", "dev1").entities].map((e) => `${e.entity_id}:${e.original_name}`).join());
+        });
+        record = { device_id: "dev1", original_name: "Old" };
+        await emit("entity_registry_updated", { action: "update", entity_id: "light.kitchen", changes: {} });
+        await update({}, { old_entity_id: "light.kitchen" });
+        await update({ original_name: "New" });
+        await update({ device_id: "dev2" });
+        dispose();
+        expect(seen).toEqual(["", "light.kitchen:Old", "light.new:Old", "light.new:New", ""]);
     });
 
     it("still warns about any other fetch failure, keeping the entity", async () => {

@@ -55,12 +55,12 @@ export class HAEntityConfig {
 
     id: string;
     entity_id: string;
-    device_id: string;
+    @observable accessor device_id: string;
     unique_id: string;
     config_entry_id: string;
 
     platform: string;
-    original_name: string;
+    @observable accessor original_name: string;
     @observable accessor name: string;
 
     created_at: number;
